@@ -1,0 +1,78 @@
+import tempfile
+import time
+import tkinter as tk
+import unittest
+from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from desktop import App, ROOT
+from quark_login import QuarkLogin
+from test_download import CLIENT, URL, row, success
+
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = App(self.root)
+        self.addCleanup(self.app.close)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.app.dest = Path(temp.name)
+        self.dialog = patch('desktop.messagebox.showerror')
+        self.alert = self.dialog.start()
+        self.addCleanup(self.dialog.stop)
+
+    def wait_idle(self):
+        until = time.monotonic() + 5
+        while self.app.busy and time.monotonic() < until:
+            self.root.update()
+            time.sleep(.02)
+        self.root.update()
+        self.assertFalse(self.app.busy)
+        self.alert.assert_not_called()
+
+    def test_mocked_login_navigate_download_logout(self):
+        app = self.app
+        first = row('a', '文件夹', True)
+        files = [row('b','一.txt'), row('c','二.txt')]
+        def handler(req):
+            if req.url.path.endswith('/sort'):
+                items = [first] if req.url.params['pdir_fid'] == '0' else files
+                return success({'list': items})
+            if req.url.path.endswith('/download'):
+                item = files[0] if b'"b"' in req.content else files[1]
+                return success([{**item, 'download_url':URL}])
+            return httpx.Response(200, content=b'123')
+
+        with patch.object(QuarkLogin,'login_async',AsyncMock(return_value='demo=fake')), \
+             patch('httpx.AsyncClient',side_effect=lambda **kw:CLIENT(transport=httpx.MockTransport(handler),**kw)):
+            app.login.invoke()
+            self.wait_idle()
+            self.assertEqual(app.rows,[first])
+            app.tree.focus('0')
+            app.open_folder(SimpleNamespace(keysym='Return'))
+            self.wait_idle()
+            self.assertEqual(app.rows,files)
+            app.tree.selection_set('0','1')
+            self.root.update()
+            app.start.invoke()
+            self.wait_idle()
+            self.assertEqual((app.dest / '一.txt').read_bytes(), b'123')
+            self.assertEqual((app.dest / '二.txt').read_bytes(), b'123')
+            self.assertEqual(app.progress['value'],100)
+            app.back.invoke()
+            self.wait_idle()
+            self.assertEqual(app.trail,ROOT)
+            app.account.invoke()
+            self.assertIsNone(app.client)
+            self.assertFalse(app.rows)
+
+    def test_declined_share_never_submitted(self):
+        self.app.client = AsyncMock()
+        with patch('desktop.messagebox.askyesno', return_value=False):
+            self.app.confirm_share(('id','token',[row('a','file')]))
+        self.app.client.save_share.assert_not_called()

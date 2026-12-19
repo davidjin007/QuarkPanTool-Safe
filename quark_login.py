@@ -1,110 +1,90 @@
-import os
+"""QuarkPanTool local fork: ephemeral login only, no cookie file or profile reuse."""
+import asyncio
+import re
 import time
-from typing import Dict, Union, List
-from playwright.sync_api import sync_playwright
-from retrying import retry
+
+from playwright.async_api import Error as BrowserError, async_playwright
 
 CONFIG_DIR = './config'
-os.makedirs(CONFIG_DIR, exist_ok=True)
+HOME = 'https://pan.quark.cn/'
+API = 'https://drive-pc.quark.cn/1/clouddrive/'
+
+
+class QuarkError(Exception):
+    """Only fixed, user-facing messages may be shown in the desktop app."""
 
 
 class QuarkLogin:
-    def __init__(self, headless: bool = True, slow_mo: int = 0):
+    def __init__(self, headless: bool = False, slow_mo: int = 0):
         self.headless = headless
         self.slow_mo = slow_mo
-        self.context = None
+        self._cookie = None
 
     @staticmethod
-    def save_cookies(page) -> None:
-        cookie = page.context.cookies()
-
-        with open(f'{CONFIG_DIR}/cookies.txt', 'w', encoding='utf-8') as f:
-            f.write(str(cookie))
-
-    @retry
-    def login(self) -> None:
-
-        # print("正在进行Playwright初始化...")
-        # os.environ['PLAYWRIGHT_BROWSERS_PATH'] = '0'
-        # result = subprocess.run(['playwright', 'install', 'firefox'])
-        # if result.returncode != 0:
-        #     print("Playwright 安装失败！")
-
-        with sync_playwright() as p:
-            self.context = p.firefox.launch_persistent_context(
-                './web_browser_data',
-                headless=self.headless,
-                slow_mo=self.slow_mo,
-                args=['--start-maximized'],
-                no_viewport=True
-            )
-            page = self.context.pages[0]
-            page.goto('https://pan.quark.cn/')
-
-            input("请在弹出的浏览器中登录夸克，登录成功后请勿手动关闭浏览器，回到本界面按 Enter 键继续...")
-            self.save_cookies(page)
+    def transfer_cookies(cookies_list):
+        # These are shared between pan.quark.cn, drive-pc.quark.cn and download
+        # hosts. Never broaden a host-only cookie or a path-restricted cookie.
+        result = {}
+        for c in cookies_list:
+            if c.get('domain') != '.quark.cn' or c.get('path') != '/':
+                continue
+            expires = c.get('expires', -1)
+            if expires != -1 and expires <= time.time():
+                continue
+            key, value = c['name'], c['value']
+            if re.fullmatch(r'[A-Za-z0-9_.$-]+', key) and re.fullmatch(r'[!-:<-~]*', value):
+                result[key] = value
+        return result
 
     @staticmethod
-    def cookies_str_to_dict(cookies_str: str) -> Dict[str, str]:
-        cookies_dict = {}
-        cookies_list = cookies_str.split('; ')
-        for cookie in cookies_list:
-            key, value = cookie.split('=', 1)
-            cookies_dict[key] = value
-        return cookies_dict
+    def dict_to_cookie_str(cookies_dict):
+        return '; '.join(f'{k}={v}' for k, v in cookies_dict.items())
 
-    @staticmethod
-    def transfer_cookies(cookies_list: List[Dict[str, Union[str, int]]]) -> Dict[str, str]:
-        cookies_dict = {}
-        for cookie in cookies_list:
-            if 'quark' in cookie['domain']:
-                cookies_dict[cookie['name']] = cookie['value']
-        return cookies_dict
-
-    @staticmethod
-    def dict_to_cookie_str(cookies_dict: Dict[str, str]) -> str:
-        cookie_str = '; '.join([f"{key}={value}" for key, value in cookies_dict.items()])
-        return cookie_str
-
-    def check_cookies(self) -> Union[None, Union[Dict[str, str], str]]:
+    async def open_browser(self, pw):
+        for channel in ('msedge', 'chrome'):
+            try:
+                return await pw.chromium.launch(
+                    channel=channel, headless=self.headless, slow_mo=self.slow_mo,
+                    chromium_sandbox=True, timeout=15000,
+                )
+            except BrowserError:
+                continue
         try:
-            with open(f'{CONFIG_DIR}/cookies.txt', 'r') as f:
-                content = f.read()
+            return await pw.firefox.launch(headless=self.headless, slow_mo=self.slow_mo)
+        except BrowserError:
+            raise QuarkError('无法启动登录窗口。请安装或更新 Microsoft Edge 或 Chrome。') from None
 
-            if content and '[' in content:
-                saved_cookies = eval(content)
-                cookies_dict = self.transfer_cookies(saved_cookies)
-                timestamp = int(time.time())
-                if 'expires' in cookies_dict and timestamp > int(cookies_dict['expires']):
-                    return None
-                return cookies_dict
-            else:
-                return content.strip()
-        except Exception as e:
-            print(f"Error checking cookies: {e}")
-            return None
+    async def login_async(self, cancelled=lambda: False):
+        self._cookie = None
+        try:
+            async with async_playwright() as pw:
+                browser = await self.open_browser(pw)
+                try:
+                    ctx = await browser.new_context(accept_downloads=False, no_viewport=True)
+                    page = await ctx.new_page()
+                    await page.goto(HOME, wait_until='domcontentloaded', timeout=30000)
+                    for _ in range(1200):
+                        if cancelled() or not ctx.pages:
+                            raise QuarkError('已取消登录。')
+                        values = self.transfer_cookies(await ctx.cookies(API + 'file/sort'))
+                        if values.get('__puus') or values.get('__pus'):
+                            # Allow the login redirect to finish setting the other cookies.
+                            await asyncio.sleep(1)
+                            values = self.transfer_cookies(await ctx.cookies(API + 'file/sort'))
+                            if values.get('__puus') or values.get('__pus'):
+                                self._cookie = self.dict_to_cookie_str(values)
+                                return self._cookie
+                        await asyncio.sleep(0.5)
+                    raise QuarkError('十分钟内未检测到登录，请重新登录。')
+                finally:
+                    if browser.is_connected():
+                        await browser.close()
+        except BrowserError:
+            raise QuarkError('登录窗口已关闭或夸克网页未加载，请重试。') from None
 
-    def get_cookies(self) -> Union[str, None]:
-        cookie = self.check_cookies()
-        if not cookie:
-            self.login()
-            with open(f'{CONFIG_DIR}/cookies.txt', 'r') as f:
-                content = f.read()
-                if not content:
-                    return
-                saved_cookies = eval(content)
-            cookies_dict = self.transfer_cookies(saved_cookies)
-            return self.dict_to_cookie_str(cookies_dict)
+    def login(self):
+        print('请在临时浏览器窗口选择手机登录或扫码。登录后窗口会自动关闭。')
+        return asyncio.run(self.login_async())
 
-        elif isinstance(cookie, dict):
-            return self.dict_to_cookie_str(cookie)
-        elif isinstance(cookie, str):
-            return cookie
-
-
-if __name__ == '__main__':
-    quark_login = QuarkLogin(headless=False, slow_mo=500)
-    quark_login.login()
-    cookies = quark_login.get_cookies()
-    # print('Cookie:', cookies)
-    print('登录完成！')
+    def get_cookies(self):
+        return self._cookie or self.login()

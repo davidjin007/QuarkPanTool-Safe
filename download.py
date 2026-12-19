@@ -1,0 +1,235 @@
+"""QuarkPanTool fork. Restrict download requests, local paths and publication."""
+import asyncio
+import hashlib
+import os
+import re
+import tempfile
+from pathlib import Path, PureWindowsPath
+
+import httpx
+
+from quark_login import API, QuarkError
+
+
+def api_data(response):
+    if response.status_code == 401:
+        raise QuarkError('登录已失效，请重新登录。')
+    try:
+        body = response.json()
+    except ValueError:
+        raise QuarkError(f'夸克返回了非预期内容（HTTP {response.status_code}）。') from None
+    if not isinstance(body, dict):
+        raise QuarkError('无法识别夸克的接口响应。')
+    code = body.get('code', 0)
+    if code == 31001:
+        raise QuarkError('请重新登录夸克，再试一次。')
+    if code == 23018:
+        raise QuarkError('夸克限制了该文件的网页下载，请用官方客户端。')
+    if code == 32003:
+        raise QuarkError('网盘空间不足，请先检查已转存的文件。')
+    if (response.status_code != 200 or body.get('status', 200) != 200
+            or code != 0 or body.get('data') is None):
+        safe_code = code if type(code) is int else '未知'
+        raise QuarkError(f'请求未通过（HTTP {response.status_code}，夸克代码 {safe_code}）。请检查权限或提取码。')
+    return body
+
+
+def download_url(value):
+    # Use the same URL parser as the transport, checking every redirect too.
+    if not isinstance(value, str) or re.search(r'[\s\\\x00-\x1f\x7f]', value):
+        raise QuarkError('下载地址格式异常。')
+    try:
+        url = httpx.URL(value)
+    except (httpx.InvalidURL, ValueError):
+        raise QuarkError('下载地址无法识别。') from None
+    if (url.scheme != 'https' or url.port is not None or url.userinfo
+            or not re.fullmatch(rb'(?:[a-z0-9-]+\.)*quark\.cn', url.raw_host)):
+        raise QuarkError('已拦截非夸克 HTTPS 下载地址。')
+    return url
+
+
+def component(name):
+    if (not isinstance(name, str) or not name or name.endswith(('.', ' '))
+            or re.search(r'[\x00-\x1f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]', name)
+            or PureWindowsPath(name).drive
+            or re.fullmatch(r'(?i)(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])',
+                            name.split('.')[0].rstrip())
+            or name.lower() in ('desktop.ini', 'autorun.inf')):
+        raise QuarkError('文件名或目录名不适用于 Windows，已停止写入。')
+    return name
+
+
+def local_folder(root, parts):
+    root = Path(root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    folder = root
+    for part in parts:
+        folder = folder / component(part)
+        if folder.is_symlink() or getattr(folder, 'is_junction', lambda: False)():
+            raise QuarkError('目标目录包含链接，请另选保存位置。')
+        folder.mkdir(exist_ok=True)
+        if folder.resolve() != folder or not folder.resolve().is_relative_to(root):
+            raise QuarkError('目录超出保存位置。')
+    return folder
+
+
+def check_cancel(cancelled):
+    if cancelled():
+        raise QuarkError('操作已停止，之前完成的文件已保留。')
+
+
+def publish(temp, target):
+    # Windows rename and POSIX hard-link both fail on an existing destination.
+    if os.name == 'nt':
+        os.rename(temp, target)
+    else:
+        os.link(temp, target)
+
+
+async def stream_file(client, value, target, headers, expected, checksum, report, cancelled):
+    url = download_url(value)
+    for _ in range(6):
+        check_cancel(cancelled)
+        async with client.stream('GET', url, headers={**headers, 'Accept-Encoding': 'identity'},
+                                 follow_redirects=False) as response:
+            if response.has_redirect_location:
+                url = download_url(str(url.join(response.headers['location'])))
+                continue
+            if response.status_code != 200 or response.headers.get('content-range'):
+                raise QuarkError(f'未收到完整文件（HTTP {response.status_code}），请刷新后重试。')
+            kind = response.headers.get('content-type', '').split(';')[0].lower()
+            if (kind in ('text/html', 'application/json', 'application/xml', 'text/xml')
+                    and 'attachment' not in response.headers.get('content-disposition', '').lower()
+                    and target.suffix.lower() not in ('.htm', '.html', '.json', '.xml')):
+                raise QuarkError('服务器返回了网页或错误信息，已放弃保存。')
+            if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                raise QuarkError('下载响应编码异常，已放弃保存。')
+            length = response.headers.get('content-length')
+            if expected is None:
+                if not length or not length.isdecimal():
+                    raise QuarkError('下载响应缺少文件大小。')
+                expected = int(length)
+            if length is not None and (not length.isdecimal() or int(length) != expected):
+                raise QuarkError('服务器报告的大小与网盘记录不一致，请刷新后重试。')
+            digest = hashlib.md5(usedforsecurity=False) if checksum else None
+            written = 0
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=target.parent, suffix='.part', delete=False) as out:
+                    temp = Path(out.name)
+                    async for chunk in response.aiter_bytes(256 * 1024):
+                        check_cancel(cancelled)
+                        written += len(chunk)
+                        if written > expected:
+                            raise QuarkError('文件超出预期大小，已停止下载。')
+                        out.write(chunk)
+                        if digest:
+                            digest.update(chunk)
+                        report(written, expected)
+                check_cancel(cancelled)
+                if written != expected or (digest and digest.hexdigest() != checksum.lower()):
+                    raise QuarkError('文件不完整或校验不一致，请重试。')
+                if os.name == 'nt':
+                    # Preserve the Windows Internet zone on NTFS, without the signed URL.
+                    try:
+                        with open(str(temp) + ':Zone.Identifier', 'w', encoding='ascii') as zone:
+                            zone.write('[ZoneTransfer]\nZoneId=3\n')
+                    except OSError:
+                        raise QuarkError('无法标记网络文件来源，请换用本地 NTFS 文件夹。') from None
+                publish(temp, target)
+                return
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+    raise QuarkError('下载重定向次数过多。')
+
+
+class DownloadMixin:
+    async def list_folder(self, fid='0', cancelled=lambda: False):
+        result, seen = [], set()
+        for page in range(1, 10001):
+            check_cancel(cancelled)
+            body = await self.get_sorted_file_list(
+                fid, page=str(page), size='100', fetch_total='1', sort='file_type:asc,file_name:asc')
+            rows = body['data']['list']
+            meta = body.get('metadata') or {}
+            total = int(meta.get('_total', -1))
+            for row in rows:
+                if not row['fid'] or row['fid'] in seen:
+                    raise QuarkError('网盘目录发生变化，请刷新后重试。')
+                seen.add(row['fid'])
+                result.append(row)
+            if total >= 0 and len(result) >= total:
+                return result
+            if total < 0 and len(rows) < int(meta.get('_size', 100)):
+                return result
+            if not rows:
+                break
+        raise QuarkError('未能完整列出目录，请刷新后重试。')
+
+    async def download_one(self, client, row, folder, report, cancelled, folders_map=None):
+        params = dict(pr='ucpro', fr='pc', sys='win32', ve='2.5.56', ut='', guid='')
+        check_cancel(cancelled)
+        response = await client.post(API + 'file/download', params=params,
+                                     json={'fids': [row['fid']]}, headers=self.headers)
+        items = api_data(response)['data']
+        if not isinstance(items, list) or len(items) != 1:
+            raise QuarkError('没有取得文件下载地址。')
+        info = items[0]
+        name = component(row.get('file_name', info.get('file_name')))
+        if folders_map is not None:
+            parent = info.get('pdir_fid')
+            parts = []
+            while parent in folders_map:
+                if len(parts) >= 100:
+                    raise QuarkError('目录重复或嵌套过深。')
+                parts.append(folders_map[parent]['file_name'])
+                parent = folders_map[parent]['pdir_fid']
+            folder = local_folder(folder, reversed(parts))
+        target = folder / name
+        if os.path.lexists(target):
+            raise QuarkError('存在同名文件，请另选空目录或先移走同名文件。')
+        if (info.get('fid', row['fid']) != row['fid'] or info.get('file_name', name) != name
+                or row.get('dir') or info.get('dir')):
+            raise QuarkError('文件信息有变化，请先刷新。')
+        size = row.get('size', info.get('size'))
+        if not str(size).isdecimal() or int(size) != int(info.get('size', size)):
+            raise QuarkError('文件大小缺失或有变化，请先刷新。')
+        checksum = row.get('md5') or info.get('md5')
+        if not re.fullmatch('[a-fA-F0-9]{32}', str(checksum)):
+            checksum = None
+        await stream_file(client, info['download_url'], target, self.headers,
+                          int(size), checksum, report, cancelled)
+
+    async def download_items(self, rows, destination, report, cancelled=lambda: False):
+        # Iterate every sibling even when a folder at the same level is empty.
+        pending = [(row, ()) for row in reversed(rows)]
+        visited, count = set(), 0
+        async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+            while pending:
+                check_cancel(cancelled)
+                row, parts = pending.pop()
+                name = component(row['file_name'])
+                if row.get('dir'):
+                    if row['fid'] in visited or len(parts) >= 100:
+                        raise QuarkError('目录重复或嵌套过深，已停止。')
+                    visited.add(row['fid'])
+                    child = parts + (name,)
+                    local_folder(destination, child)
+                    children = await self.list_folder(row['fid'], cancelled)
+                    pending.extend((r, child) for r in reversed(children))
+                    continue
+                folder = local_folder(destination, parts)
+                report(count + 1, name, 0, int(row.get('size', 0)))
+                def progress(done, total):
+                    report(count + 1, name, done, total)
+                for attempt in range(2):
+                    try:
+                        await self.download_one(client, row, folder, progress, cancelled)
+                        break
+                    except httpx.TransportError:
+                        if attempt:
+                            raise
+                        await asyncio.sleep(1)
+                count += 1
+        return count

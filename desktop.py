@@ -1,0 +1,445 @@
+"""QuarkPanTool for Windows. Explorer-style desktop client, no local server."""
+import asyncio
+import ctypes
+import os
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+import httpx
+
+from quark import QuarkPanFileManager
+from quark_login import QuarkError, QuarkLogin
+
+INK, MUTED, TEAL, LINE, WHITE = '#142d38', '#506574', '#006d68', '#d7e0e5', '#ffffff'
+PANEL, LIGHT, ERROR = '#f4f8fa', '#e2f5f1', '#a6261e'
+FONT = 'Microsoft YaHei UI'
+ROOT = [('0', '我的网盘')]
+TITLE = 'QuarkPanTool   ·   夸克网盘下载器'
+
+
+def size_text(size):
+    n = float(size or 0)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if n < 1024 or unit == 'TB':
+            return f'{n:.1f} {unit}' if unit != 'B' else f'{n:.0f} B'
+        n /= 1024
+
+
+def date_text(value):
+    try:
+        stamp = int(value)
+        if stamp > 10**11:
+            stamp /= 1000
+        return datetime.fromtimestamp(stamp).strftime('%Y-%m-%d  %H:%M') if stamp else '—'
+    except (ValueError, TypeError, OSError, OverflowError):
+        return '—'
+
+
+def clipped(text, length=50):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= length else text[:length // 2] + '…' + text[-length // 2:]
+
+
+def failure(exc):
+    # Never display raw transport errors, signed URLs, tokens or HTTP bodies.
+    if isinstance(exc, QuarkError):
+        return str(exc)
+    if isinstance(exc, httpx.HTTPError):
+        return '网络连接失败或超时，请检查网络后重试。'
+    if isinstance(exc, FileExistsError):
+        return '目标已存在，未覆盖。请更换保存位置。'
+    if isinstance(exc, OSError):
+        return '无法读写目标目录，请检查磁盘空间、路径长度和写入权限。'
+    return '未能处理请求，请刷新或重新登录。若仍失败，请检查接口兼容性。'
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.client, self.busy, self.closing = None, False, False
+        self.trail, self.rows = ROOT, []
+        self.events = queue.SimpleQueue()
+        self.cancelled = threading.Event()
+        self.dest = Path.home() / 'Downloads' / 'QuarkPanTool'
+        root.title(TITLE)
+        root.configure(bg=WHITE)
+        root.protocol('WM_DELETE_WINDOW', self.close)
+        root.report_callback_exception = lambda typ, error, tb: self.status(failure(error), True)
+        root.iconbitmap(str(Path(__file__).with_name('favicon.ico')))
+        self.scale = max(1, root.winfo_fpixels('1i') / 96)
+        px = self.px
+        root.geometry(f'{px(860)}x{px(580)}')
+        root.minsize(px(660), px(450))
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+        self.styles()
+
+        top = tk.Frame(root, bg=WHITE, padx=px(22), pady=px(14))
+        top.grid(sticky='ew')
+        self.logo(top)
+        self.label(top, '夸克网盘下载器', 14, bold=True).pack(side='left', padx=px(10))
+        self.account = self.button(top, '退出登录', self.logout)
+        self.session = self.label(top, '临时会话', 10, color=MUTED)
+        self.session.pack(side='right', padx=px(12))
+
+        self.files = tk.Frame(root, bg=WHITE)
+        self.files.grid(row=1, column=0, sticky='nsew')
+        self.files.columnconfigure(0, weight=1)
+        self.files.rowconfigure(1, weight=1)
+        nav = tk.Frame(self.files, bg=PANEL, padx=px(20), pady=px(9))
+        nav.grid(sticky='ew')
+        self.back = self.button(nav, '上一级', lambda: self.navigate(self.trail[:-1]))
+        self.back.pack(side='left')
+        self.share = self.button(nav, '转存分享', self.preview)
+        self.share.pack(side='right')
+        self.refresh = self.button(nav, '刷新', lambda: self.navigate(self.trail))
+        self.refresh.pack(side='right', padx=px(8))
+        self.path = self.label(nav, '', 10, bold=True)
+        self.path.pack(side='left', padx=px(10))
+
+        listing = tk.Frame(self.files, bg=WHITE)
+        listing.grid(sticky='nsew', padx=px(20))
+        listing.rowconfigure(0, weight=1)
+        listing.columnconfigure(0, weight=1)
+        self.tree = tree = ttk.Treeview(listing, columns=('size', 'modified'), selectmode='extended')
+        tree.heading('#0', text='名称', anchor='w')
+        tree.column('#0', width=px(300), minwidth=px(140))
+        tree.heading('size', text='大小', anchor='e')
+        tree.column('size', width=px(116), stretch=False, anchor='e')
+        tree.heading('modified', text='修改时间', anchor='center')
+        tree.column('modified', width=px(180), stretch=False, anchor='center')
+        scroll = ttk.Scrollbar(listing, command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=0, column=0, sticky='nsew')
+        scroll.grid(row=0, column=1, sticky='ns')
+        self.empty = self.label(listing, '此文件夹为空', 11, color=MUTED)
+        self.icons = [self.icon(False), self.icon(True)]
+        tree.bind('<Double-1>', self.open_folder)
+        tree.bind('<Return>', self.open_folder)
+        tree.bind('<BackSpace>', lambda e: self.back.invoke())
+        tree.bind('<<TreeviewSelect>>', lambda e: self.controls())
+        tree.bind('<Control-a>', lambda e: tree.selection_set(tree.get_children()))
+        self.summary = self.label(self.files, '', 9, color=MUTED)
+        self.summary.grid(sticky='w', padx=px(23), pady=px(6))
+
+        self.welcome = tk.Frame(root, bg=PANEL)
+        self.welcome.grid(row=1, column=0, sticky='nsew')
+        intro = tk.Frame(self.welcome, bg=PANEL)
+        intro.place(relx=0.5, rely=0.47, anchor='center')
+        self.label(intro, '从你的网盘下载文件', 19, bold=True).pack(pady=px(6))
+        self.label(intro, '在夸克官网选择「手机登录」接收短信验证码，也可以扫码。', 11, color=MUTED).pack()
+        self.login = self.button(intro, '登录夸克网盘', self.sign_in, primary=True)
+        self.login.pack(pady=px(22), ipadx=px(20), ipady=px(3))
+        self.label(intro, '登录仅本次有效。手机号和验证码只在官网输入。', 9, color=MUTED).pack()
+        self.login.focus_set()
+
+        bottom = tk.Frame(root, bg=WHITE, padx=px(22), pady=px(14))
+        bottom.grid(row=2, column=0, sticky='ew')
+        bottom.columnconfigure(1, weight=1)
+        self.label(bottom, '保存到', 10, color=MUTED).grid(row=0, column=0, sticky='w')
+        self.location = ttk.Entry(bottom, state='readonly', font=(FONT, 10), width=16)
+        self.location.grid(row=0, column=1, sticky='ew', padx=px(10), ipady=px(5))
+        self.show_folder()
+        self.browse = self.button(bottom, '更改目录', self.choose_folder)
+        self.browse.grid(row=0, column=2)
+        self.start = self.button(bottom, '下载所选', self.download, True)
+        self.start.grid(row=0, column=3, padx=(px(12), 0))
+        self.progress = ttk.Progressbar(bottom, maximum=100, length=px(120))
+        self.progress.grid(row=1, column=0, columnspan=4, sticky='ew', pady=(px(14), px(7)))
+        self.notice = self.label(bottom, '', 10, color=MUTED)
+        self.notice.grid(row=2, column=0, columnspan=3, sticky='w')
+        self.stop = self.button(bottom, '停止', self.stop_job)
+        self.stop.grid(row=2, column=3, sticky='e')
+        bottom.rowconfigure(2, minsize=px(34))
+        self.status('准备就绪')
+        self.controls()
+        self.poll_id = root.after(75, self.poll)
+
+    def px(self, number):
+        return round(number * self.scale)
+
+    def styles(self):
+        style = ttk.Style(self.root)
+        style.theme_use('clam')
+        style.configure('TButton', foreground=INK, background=WHITE, bordercolor=LINE,
+                        lightcolor=WHITE, darkcolor=WHITE, font=(FONT, 10),
+                        padding=(self.px(13), self.px(5)), width=-1)
+        style.map('TButton', background=[('active', LIGHT)], foreground=[('disabled', '#849398')])
+        style.configure('Primary.TButton', background=TEAL, bordercolor=TEAL, foreground=WHITE,
+                        lightcolor=TEAL, darkcolor=TEAL, font=(FONT, 10, 'bold'))
+        style.map('Primary.TButton', background=[('disabled', PANEL), ('active', '#005651')],
+                  foreground=[('disabled', MUTED)], bordercolor=[('disabled', LINE)])
+        style.configure('Treeview', rowheight=self.px(34), font=(FONT, 10), background=WHITE,
+                        foreground=INK, borderwidth=0, fieldbackground=WHITE)
+        style.map('Treeview', background=[('selected', LIGHT)], foreground=[('selected', INK)])
+        style.configure('Treeview.Heading', font=(FONT, 10, 'bold'), foreground=MUTED,
+                        background=WHITE, padding=self.px(7), relief='flat')
+        style.configure('Horizontal.TProgressbar', background=TEAL, troughcolor=PANEL,
+                        borderwidth=0, thickness=self.px(5))
+
+    def logo(self, parent):
+        px = self.px
+        icon = tk.Canvas(parent, width=px(32), height=px(32), bg=TEAL, highlightthickness=0)
+        icon.pack(side='left')
+        for line in ((16, 6, 16, 20), (10, 14, 16, 20, 22, 14), (7, 21, 7, 25, 25, 25, 25, 21)):
+            icon.create_line(*map(px, line), fill=WHITE, width=px(2), joinstyle='round')
+
+    def icon(self, folder):
+        px = self.px
+        image = tk.PhotoImage(width=px(24), height=px(18))
+        def rect(color, *coords):
+            image.put(color, to=tuple(map(px, coords)))
+        if folder:
+            rect('#c78420', 1, 2, 9, 5)
+            rect('#c78420', 1, 4, 19, 16)
+            rect('#f4bb4d', 1, 6, 19, 16)
+        else:
+            rect('#6c91a6', 3, 1, 16, 17)
+            rect('#e5f0f5', 4, 2, 15, 16)
+            for y in (6, 9, 12):
+                rect('#6c91a6', 6, y, 13, y + 1)
+        return image
+
+    def label(self, parent, text, size, *, bold=False, color=INK):
+        return tk.Label(parent, text=text, fg=color, bg=parent['bg'], anchor='w',
+                        font=(FONT, size, 'bold' if bold else 'normal'))
+
+    def button(self, parent, text, command, primary=False):
+        return ttk.Button(parent, text=text, command=command, cursor='hand2',
+                          style='Primary.TButton' if primary else 'TButton')
+
+    def controls(self):
+        logged = bool(self.client)
+        ready = logged and not self.busy
+        selected = len(self.tree.selection())
+        for button, enabled in ((self.back, ready and len(self.trail) > 1), (self.refresh, ready),
+                                (self.share, ready), (self.start, ready and selected),
+                                (self.browse, not self.busy), (self.account, ready),
+                                (self.login, not self.busy)):
+            button.configure(state='normal' if enabled else 'disabled')
+        self.summary.configure(text=f'共 {len(self.rows)} 项    ·    已选 {selected} 项    ·    双击打开文件夹，按 Ctrl 或 Shift 多选')
+        if logged:
+            self.welcome.grid_remove()
+            self.files.grid()
+            self.account.pack(side='right', before=self.session)
+        else:
+            self.files.grid_remove()
+            self.welcome.grid()
+            self.account.pack_forget()
+        self.session.configure(text='临时会话' if logged else '未登录')
+        if self.busy and self.can_stop:
+            self.stop.grid()
+        else:
+            self.stop.grid_remove()
+
+    def status(self, text, error=False):
+        state = '操作未完成' if error else '已登录' if self.client else '未登录'
+        if self.busy:
+            state = '处理中' if self.client else '等待登录'
+        self.root.title(f'{TITLE}   ·   {state}')
+        self.notice.configure(text=clipped(text, 38), fg=ERROR if error else MUTED)
+
+    def show_folder(self):
+        self.location.configure(state='normal')
+        self.location.delete(0, 'end')
+        self.location.insert(0, str(self.dest))
+        self.location.xview_moveto(1.0)
+        self.location.configure(state='readonly')
+
+    def choose_folder(self):
+        where = filedialog.askdirectory(parent=self.root, mustexist=True, title='选择本地下载目录')
+        if where:
+            self.dest = Path(where)
+            self.show_folder()
+
+    def run(self, message, job, callback, can_stop=True):
+        if self.busy:
+            return
+        self.busy, self.can_stop = True, can_stop
+        self.cancelled.clear()
+        self.progress['value'] = 0
+        self.status(message)
+        self.controls()
+
+        def worker():
+            try:
+                self.events.put(('done', (callback, asyncio.run(job()))))
+            except Exception as exc:
+                self.events.put(('error', failure(exc)))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def poll(self):
+        self.poll_id = self.root.after(75, self.poll)
+        while not self.events.empty():
+            event, result = self.events.get()
+            if event == 'progress':
+                idx, name, done, total = result
+                self.progress['value'] = 100 * done / total if total else 0
+                self.status(f'第 {idx} 个  {clipped(name, 17)}   {size_text(done)} / {size_text(total)}')
+                continue
+            self.busy = False
+            if self.closing:
+                self.close()
+                return
+            self.controls()
+            if event == 'error':
+                self.progress['value'] = 0
+                self.status(result, True)
+                if not self.cancelled.is_set():
+                    messagebox.showerror('操作未完成', result, parent=self.root)
+            else:
+                callback, value = result
+                callback(value)
+
+    def sign_in(self):
+        async def login():
+            cookies = await QuarkLogin().login_async(self.cancelled.is_set)
+            client = QuarkPanFileManager(cookies=cookies)
+            return client, await client.list_folder(cancelled=self.cancelled.is_set)
+        def success(result):
+            self.client, rows = result
+            self.display(ROOT, rows)
+        self.run('请在夸克官网选「手机登录」或扫码，完成后窗口会自动关闭。', login, success)
+
+    def logout(self):
+        self.client = None
+        self.display(ROOT, [])
+        self.progress['value'] = 0
+        self.status('已清除本次会话')
+
+    def display(self, trail, rows):
+        self.trail, self.rows = trail, rows
+        self.path.configure(text=clipped('  /  '.join(name for _, name in trail), 20))
+        self.tree.delete(*self.tree.get_children())
+        for index, row in enumerate(rows):
+            folder = bool(row.get('dir'))
+            self.tree.insert('', 'end', iid=str(index), text=clipped(row['file_name'], 85),
+                             image=self.icons[int(folder)],
+                             values=('—' if folder else size_text(row.get('size')),
+                                     date_text(row.get('updated_at'))))
+        if rows:
+            self.empty.place_forget()
+        else:
+            self.empty.place(relx=0.5, rely=0.5, anchor='center')
+        self.status('已读取网盘目录')
+        self.controls()
+
+    def navigate(self, trail):
+        if not self.busy and self.client and trail:
+            self.run('正在读取目录…', lambda: self.client.list_folder(trail[-1][0], self.cancelled.is_set),
+                     lambda rows: self.display(trail, rows))
+
+    def open_folder(self, event):
+        if self.busy:
+            return
+        key = self.tree.focus() if event.keysym == 'Return' else self.tree.identify_row(event.y)
+        if key:
+            item = self.rows[int(key)]
+            if item.get('dir'):
+                self.navigate(self.trail + [(item['fid'], item['file_name'])])
+
+    def preview(self):
+        text = simpledialog.askstring('转存分享', '粘贴夸克分享链接，可包含提取码。先预览，再确认转存。', parent=self.root)
+        if text:
+            self.run('正在读取分享内容…', lambda: self.client.preview_share(text), self.confirm_share)
+
+    def confirm_share(self, preview):
+        rows = preview[2]
+        samples = '\n'.join(clipped(row['file_name'], 42) for row in rows[:6])
+        if len(rows) > 6:
+            samples += '\n…'
+        folder_id, name = self.trail[-1]
+        self.status('已读取分享内容，尚未转存。')
+        if messagebox.askyesno('确认转存到网盘', f'{samples}\n\n将全部 {len(rows)} 项转存到网盘「{name}」？'
+                               '\n会占用网盘容量。转存后可选择文件下载。', parent=self.root, default='no'):
+            self.run('正在转存，请勿重复提交…', lambda: self.client.save_share(preview, folder_id),
+                     lambda _: self.navigate(self.trail), can_stop=False)
+
+    def download(self):
+        selected = [self.rows[int(key)] for key in self.tree.selection()]
+        dest = self.dest
+        last = 0
+        def progress(idx, name, done, total):
+            nonlocal last
+            now = time.monotonic()
+            if done in (0, total) or now - last >= 0.15:
+                self.events.put(('progress', (idx, name, done, total)))
+                last = now
+
+        def finished(count):
+            self.progress['value'] = 100
+            self.status(f'已下载 {count} 个文件。保存位置见上方。')
+            self.root.title(f'{TITLE}   ·   下载完成' if count else f'{TITLE}   ·   空目录')
+
+        self.run('正在准备下载…',
+                 lambda: self.client.download_items(selected, dest, progress, self.cancelled.is_set), finished)
+
+    def stop_job(self):
+        self.cancelled.set()
+        self.status('正在停止，请等待当前请求结束…')
+
+    def close(self):
+        if self.busy:
+            if not self.can_stop:
+                self.status('转存已提交，请等待结果。')
+                return
+            self.closing = True
+            self.stop_job()
+            return
+        self.root.after_cancel(self.poll_id)
+        self.client = None
+        self.root.destroy()
+
+
+def main():
+    if os.name == 'nt':
+        ctypes.windll.user32.SetProcessDPIAware()
+    root = tk.Tk()
+    if sys.argv[1:] == ['--check']:
+        root.withdraw()
+        try:
+            app = App(root)
+            root.update_idletasks()
+            app.close()
+            asyncio.run(check_network())
+        except Exception:
+            sys.exit(1)
+        return
+    app = App(root)
+    if sys.argv[1:] == ['--login']:
+        root.after(250, app.sign_in)
+    root.mainloop()
+
+
+async def check_network():
+    """Opt-in packaging check using public resources, with no account or login."""
+    import tempfile
+    from playwright.async_api import async_playwright
+    from download import stream_file
+    from quark_login import HOME
+    async with async_playwright() as pw:
+        browser = await QuarkLogin(headless=True).open_browser(pw)
+        try:
+            context = await browser.new_context(accept_downloads=False)
+            page = await context.new_page()
+            await page.goto(HOME, wait_until='domcontentloaded', timeout=30000)
+            await page.get_by_text('扫码登录', exact=False).first.wait_for(timeout=15000)
+        finally:
+            await browser.close()
+    with tempfile.TemporaryDirectory() as temp:
+        target = Path(temp) / 'favicon.ico'
+        async with httpx.AsyncClient(trust_env=False, timeout=20) as client:
+            await stream_file(client, HOME + 'favicon.ico', target, {}, None, None,
+                              lambda *_: None, lambda: False)
+        if target.read_bytes()[:4] != b'\x00\x00\x01\x00':
+            raise QuarkError('没有收到预期的图标内容。')
+
+
+if __name__ == '__main__':
+    main()

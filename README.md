@@ -1,60 +1,42 @@
-# QuarkPanTool
+# QuarkPanTool · Windows 下载版
 
-[![Python Version](https://img.shields.io/badge/python-3.11.6-blue.svg)](https://www.python.org/downloads/release/python-3116/)
-[![Latest Release](https://img.shields.io/github/v/release/ihmily/QuarkPanTool)](https://github.com/ihmily/QuarkPanTool/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/ihmily/QuarkPanTool/total)](https://github.com/ihmily/QuarkPanTool/releases/latest)
-![GitHub Repo stars](https://img.shields.io/github/stars/ihmily/QuarkPanTool?style=social)
+这是 [ihmily/QuarkPanTool](https://github.com/ihmily/QuarkPanTool/tree/0ecfbb0152da0d3364bbee32cbf30a1b0ab31b4a) 的非官方改造版，沿用 [Apache 2.0](LICENSE)。本版新增中文桌面窗口，重写了登录和下载流程。仓库名中的 Safe 表示改造目标，不代表独立安全认证。
 
+## 开始使用
 
-QuarkPanTool 是一个简单易用的小工具，旨在帮助用户快速批量转存分享文件、批量生成分享链接和批量下载夸克网盘文件。
+1. 从[本仓库 Releases](https://github.com/davidjin007/QuarkPanTool-Safe/releases) 下载 Windows x64 ZIP。解压整个目录，保留 `_internal`，双击 `QuarkPanTool.exe`。需要已安装的 Edge 或 Chrome。测试版未签名，无需管理员权限。
+2. 点「登录夸克网盘」。在新开的 [夸克官网](https://pan.quark.cn/) 选择「手机登录」，输入手机号和短信验证码，或使用夸克 App 扫码。只在官网输入信息。成功后登录窗口会自动关闭，下载器显示「我的网盘」。
+3. 双击文件夹进入，选中文件或文件夹，按 Ctrl 或 Shift 多选。通过「更改目录」选择本地 NTFS 文件夹，然后点「下载所选」。默认路径是用户主目录下的 `Downloads\QuarkPanTool`。进度条显示当前文件进度。首次使用建议先试一个小文件。
+4. 对他人分享的授权文件，先进入目标网盘目录，点「转存分享」，粘贴链接和提取码。支持 `?pwd=1234` 或「提取码 1234」。确认后会转存全部项目，占用网盘容量。完成后再选文件下载。自己的文件可直接选取。
+5. 点「退出登录」或关闭下载器即丢弃本地会话。下次使用需要重新登录。
 
-## 功能特点
+## 限制与恢复
 
-- 运行稳定：基于playwright支持网页登录夸克网盘，无需手动获取Cookie。
-- 轻松操作：简洁直观的命令行界面，方便快捷地完成文件转存。
-- 批量转存：支持一次性转存多个夸克网盘分享链接中的文件。
-- 批量分享：支持一次性将某个文件夹内的所有文件夹批量生成分享链接，无需手动分享文件。
-- 本地下载：支持批量下载网盘文件夹中的文件，已绕过web端文件大小下载限制，无需VIP。
+- 下载使用当前账号的网页权限。若夸克返回 23018，使用官方客户端。不能保证速度、文件大小上限或接口长期可用。下载地址仅接受 HTTPS 的 quark.cn 及子域，其他 CDN 会被拒绝。
+- 顺序下载，保留子目录。遇到同名文件、非法路径、网络重试后仍失败或校验不符时，批次会停止，保留之前完成的文件。换空目录或只选择未完成的项目重试。暂不支持断点续传。停止操作会等待当前网络请求结束。强制结束进程可能留下随机名的 `.part` 文件。
+- 转存请求提交后无法在本工具中撤回。如遇超时或报错，先刷新网盘，确认已转存的内容再重试。
+- 不读取旧版 Cookie 文件。程序不会清除旧版本留在别处的凭证或浏览器配置。详见 [安全说明](SECURITY.md)。
+- 上游命令行入口 `python quark.py` 仍保留转存、生成分享、切换目录等操作。批量输入请自行创建本地 `url.txt`，每行一条链接。命令行会读写本地配置及分享记录。日常下载推荐桌面入口。
 
-## 如何使用
+## 源码与复核
 
-如果不想自己部署环境，可以下载打包好的可执行文件(exe)压缩包 [QuarkPanTool](https://github.com/ihmily/QuarkPanTool/releases) ，解压后直接运行即可。
+基线为上游 main 的 `0ecfbb0152da0d3364bbee32cbf30a1b0ab31b4a`。保留上游提交历史和许可证。登录在 `quark_login.py`，接口在 `quark.py`，下载与落盘在 `download.py`，窗口在 `desktop.py`。本项目不会自动更新。
 
-1.下载代码
+Windows x64、CPython 3.13、PowerShell 和 uv 环境下，进入本仓库运行以下命令。
 
-```
-git clone https://github.com/ihmily/QuarkPanTool.git
-```
-
-2.安装依赖
-
-```
-pip install -r requirements.txt
-playwright install firefox
+```powershell
+uv venv --python 3.13 --no-project .venv
+uv pip sync --python .venv/Scripts/python.exe --index-url https://pypi.org/simple --only-binary :all: --require-hashes windows.lock
+.venv/Scripts/python.exe -m unittest discover -s tests -v
+.venv/Scripts/python.exe desktop.py
 ```
 
-3.运行
+本地构建使用新版本号，例如以下命令。脚本先做离线测试，再打包、执行联网自检并生成 ZIP 和 SHA-256 文件。不会推送仓库或发布 Release。
 
+```powershell
+.venv/Scripts/python.exe build_windows.py v0.1.0-beta.1
 ```
-python quark.py
-```
 
-运行后会使用playwright进行登录操作，当然也可以自己手动获取cookie填写到config/cookies.txt文件中。更多说明请浏览 [wiki](https://github.com/ihmily/QuarkPanTool/wiki) 页面
+`desktop.py --check` 和 `QuarkPanTool.exe --check` 会创建隐藏窗口，在独立的无头浏览器里检查夸克登录页，并用下载模块取回官网公开图标到临时目录。返回 0 表示检查通过。这不验证登录后下载。普通启动不会自动联网登录，`--login` 可以直接打开登录页。
 
-## 注意事项
-
-- 首次运行会比较缓慢，请注意底部任务栏，程序会自动打开一个浏览器，让你登录夸克网盘，登录完成后，请不要手动关闭浏览器，回到软件界面按Enter键，浏览器会自动关闭并保存你的登录信息，下次运行就不需要登录了。（如果是Linux环境，请自行在网页获取Cookie后填入config/cookies.txt文件使用）
-- 执行批量转存之前，请先在url.txt文件中填写网盘分享地址（一行一个）。
-- **如果分享地址有密码**，则在地址末尾加上 `?pwd=提取码`，例如`https://pan.quark.cn/s/abcd`是文件分享地址，提取码是123456，则输入到程序的地址应该是`https://pan.quark.cn/s/abcd?pwd=123456`
-
-## 效果演示
-
-![ScreenShot1](./images/Snipaste_2024-09-23_19-02-03.jpg)
-
-## 许可证
-
-QuarkPanTool 使用 [Apache-2.0 license](https://github.com/ihmily/QuarkPanTool#Apache-2.0-1-ov-file) 许可证，详情请参阅 LICENSE 文件。
-
-------
-
-**免责声明**：本工具仅供学习和研究使用，请勿用于非法目的。由使用本工具引起的任何法律责任，与本工具作者无关。
+维护时通过 `git fetch upstream main` 检查上游变化，在本地分支审查。修改依赖后重新生成带哈希的 Windows 锁文件，再做离线测试、联网自检和授权小文件实测。发布时只上传新版本 ZIP 和校验文件，保留旧版便于回退。不要提交本地数据或浏览器配置。

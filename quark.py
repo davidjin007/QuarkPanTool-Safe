@@ -1,3 +1,4 @@
+"""QuarkPanTool fork: session-only login and checked downloads for CLI and GUI."""
 
 import asyncio
 import json
@@ -5,28 +6,30 @@ import os
 import random
 import re
 import sys
+from pathlib import Path
 from typing import Any, Union
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from prettytable import PrettyTable
-from tqdm import tqdm
 
-from quark_login import CONFIG_DIR, QuarkLogin
+from download import DownloadMixin, api_data, component, stream_file
+from quark_login import API, CONFIG_DIR, QuarkError, QuarkLogin
 from utils import custom_print, generate_random_code, get_datetime, get_timestamp, read_config, safe_copy, save_config
 
 
-class QuarkPanFileManager:
-    def __init__(self, headless: bool = False, slow_mo: int = 0) -> None:
+class QuarkPanFileManager(DownloadMixin):
+    def __init__(self, headless: bool = False, slow_mo: int = 0, *, cookies: str | None = None) -> None:
         self.headless: bool = headless
         self.slow_mo: int = slow_mo
         self.folder_id: Union[str, None] = None
         self.user: Union[str, None] = '用户A'
         self.pdir_id: Union[str, None] = '0'
         self.dir_name: Union[str, None] = '根目录'
-        self.cookies: str = self.get_cookies()
+        self.cookies: str = cookies or self.get_cookies()
         self.headers: dict[str, str] = {
-            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko)'
-                          ' Chrome/94.0.4606.71 Safari/537.36 Core/1.94.225.400 QQBrowser/12.2.5544.400',
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                          '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
             'origin': 'https://pan.quark.cn',
             'referer': 'https://pan.quark.cn/',
             'accept-language': 'zh-CN,zh;q=0.9',
@@ -57,23 +60,18 @@ class QuarkPanFileManager:
         }
         api = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token"
         data = {"pwd_id": pwd_id, "passcode": password}
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post(api, json=data, params=params, headers=self.headers, timeout=timeout)
-            json_data = response.json()
-            if json_data['status'] == 200 and json_data['data']:
-                stoken = json_data["data"]["stoken"]
-            else:
-                stoken = ''
-                custom_print(f"文件转存失败，{json_data['message']}")
-            return stoken
+            return api_data(response)['data']['stoken']
 
-    async def get_detail(self, pwd_id: str, stoken: str, pdir_fid: str = '0') -> str | tuple | None:
+    async def get_detail(self, pwd_id: str, stoken: str, pdir_fid: str = '0') -> tuple:
         api = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail"
         page = 1
-        file_list: list[dict[str, Union[int, str]]] = []
+        file_list = []
+        seen = set()
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             while True:
                 params = {
                     'pr': 'ucpro',
@@ -92,19 +90,20 @@ class QuarkPanFileManager:
 
                 timeout = httpx.Timeout(60.0, connect=60.0)
                 response = await client.get(api, headers=self.headers, params=params, timeout=timeout)
-                json_data = response.json()
+                json_data = api_data(response)
 
                 is_owner = json_data['data']['is_owner']
-                _total = json_data['metadata']['_total']
+                _total = int(json_data['metadata']['_total'])
                 if _total < 1:
                     return is_owner, file_list
 
-                _size = json_data['metadata']['_size']  # 每页限制数量
-                _count = json_data['metadata']['_count']  # 当前页数量
-
                 _list = json_data["data"]["list"]
-
+                if not _list or page > 10000:
+                    raise QuarkError('未能完整读取分享，请重试。')
                 for file in _list:
+                    if file['fid'] in seen:
+                        raise QuarkError('分享内容已变化，请重试。')
+                    seen.add(file['fid'])
                     d: dict[str, Union[int, str]] = {
                         "fid": file["fid"],
                         "file_name": file["file_name"],
@@ -113,10 +112,12 @@ class QuarkPanFileManager:
                         "pdir_fid": file["pdir_fid"],
                         "include_items": file.get("include_items", ''),
                         "share_fid_token": file["share_fid_token"],
-                        "status": file["status"]
+                        "status": file.get("status")
                     }
+                    if file.get("size") is not None:
+                        d["size"] = file["size"]
                     file_list.append(d)
-                if _total <= _size or _count < _size:
+                if len(file_list) >= _total:
                     return is_owner, file_list
 
                 page += 1
@@ -137,12 +138,11 @@ class QuarkPanFileManager:
             '__t': get_timestamp(13),
         }
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.get('https://drive-pc.quark.cn/1/clouddrive/file/sort', params=params,
                                         headers=self.headers, timeout=timeout)
-            json_data = response.json()
-            return json_data
+            return api_data(response)
 
     async def get_user_info(self) -> str:
 
@@ -151,7 +151,7 @@ class QuarkPanFileManager:
             'platform': 'pc',
         }
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.get('https://pan.quark.cn/account/info', params=params,
                                         headers=self.headers, timeout=timeout)
@@ -161,8 +161,7 @@ class QuarkPanFileManager:
                 return nickname
             else:
                 input("登录失败！请重新运行本程序，然后在弹出的浏览器中登录夸克账号")
-                with open(f'{CONFIG_DIR}/cookies.txt', 'w', encoding='utf-8'):
-                    sys.exit(-1)
+                sys.exit(-1)
 
     async def create_dir(self, pdir_name='新建文件夹') -> None:
         params = {
@@ -180,7 +179,7 @@ class QuarkPanFileManager:
             'dir_init_lock': False,
         }
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post('https://drive-pc.quark.cn/1/clouddrive/file', params=params,
                                          json=json_data, headers=self.headers, timeout=timeout)
@@ -200,7 +199,6 @@ class QuarkPanFileManager:
     async def run(self, input_line: str, folder_id: Union[str, None] = None, download: bool = False) -> None:
         self.folder_id = folder_id
         share_url = input_line.strip()
-        custom_print(f'文件分享链接：{share_url}')
         match_password = re.search("pwd=(.*?)(?=$|&)", share_url)
         password = match_password.group(1) if match_password else ""
         pwd_id = self.get_pwd_id(input_line).split("#")[0]
@@ -215,9 +213,6 @@ class QuarkPanFileManager:
         folders_count = 0
         files_list: list[str] = []
         folders_list: list[str] = []
-        folders_map = {}
-        files_id_list = []
-        file_fid_list = []
 
         if data_list:
             total_files_count = len(data_list)
@@ -225,14 +220,9 @@ class QuarkPanFileManager:
                 if data['dir']:
                     folders_count += 1
                     folders_list.append(data["file_name"])
-                    folders_map[data["fid"]] = {
-                        "file_name": data["file_name"],
-                        "pdir_fid": data["pdir_fid"]
-                    }
                 else:
                     files_count += 1
                     files_list.append(data["file_name"])
-                    files_id_list.append((data["fid"], data["file_name"]))
 
             custom_print(f'转存总数：{total_files_count}，文件数：{files_count}，文件夹数：{folders_count} | 支持嵌套')
             custom_print(f'文件转存列表：{files_list}')
@@ -251,43 +241,10 @@ class QuarkPanFileManager:
                         '下载文件必须是自己的网盘内文件，请先将文件转存至网盘中，然后再从自己网盘中获取分享地址进行下载')
                     return
 
-                for i in data_list:
-                    if i['dir']:
-                        data_list2 = [i]
-                        not_dir = False
-                        while True:
-                            data_list3 = []
-                            for i2 in data_list2:
-                                custom_print(f'开始下载：{i2["file_name"]} 文件夹中的{i2["include_items"]}个文件')
-                                is_owner, file_data_list = await self.get_detail(pwd_id, stoken, pdir_fid=i2['fid'])
-
-                                # record folder's fid start
-                                if file_data_list:
-                                    for data in file_data_list:
-                                        if data['dir']:
-                                            folders_map[data["fid"]] = {
-                                                "file_name": data["file_name"],
-                                                "pdir_fid": data["pdir_fid"]
-                                            }
-
-                                # record folder's fid stop
-                                folder = i["file_name"]
-                                fid_list = [i["fid"] for i in file_data_list]
-                                await self.quark_file_download(fid_list, folder=folder, folders_map=folders_map)
-                                file_fid_list.extend([i for i in file_data_list if not i2['dir']])
-                                dir_list = [i for i in file_data_list if i['dir']]
-
-                                if not dir_list:
-                                    not_dir = True
-                                data_list3.extend(dir_list)
-                            data_list2 = data_list3
-                            if not data_list2 or not_dir:
-                                break
-
-                if len(files_id_list) > 0 or len(file_fid_list) > 0:
-                    fid_list = [i[0] for i in files_id_list]
-                    file_fid_list.extend(fid_list)
-                    await self.quark_file_download(file_fid_list, folder='.', folders_map=folders_map)
+                def progress(index, name, done, total):
+                    print(f'\r{index} | {name} | {done}/{total} B', end='', flush=True)
+                await self.download_items(data_list, 'downloads', progress)
+                print()
 
             else:
                 if is_owner == 1:
@@ -313,106 +270,60 @@ class QuarkPanFileManager:
                 "to_pdir_fid": to_pdir_fid, "pwd_id": pwd_id,
                 "stoken": stoken, "pdir_fid": "0", "scene": "link"}
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post(task_url, json=data, headers=self.headers, params=params, timeout=timeout)
-            json_data = response.json()
-            task_id = json_data['data']['task_id']
-            custom_print(f'获取任务ID：{task_id}')
+            task_id = api_data(response)['data']['task_id']
             return task_id
+
+    async def preview_share(self, text):
+        match = re.search(r'https://pan\.quark\.cn/s/[\w-]+(?:\?[^\s，。]*)?', text)
+        if not match:
+            raise QuarkError('请粘贴 https://pan.quark.cn/s/ 开头的分享链接。')
+        url = urlsplit(match.group())
+        pwd_id = url.path.split('/')[-1]
+        code = re.search(r'(?:提取码|密码)\s*[:：]?\s*([A-Za-z0-9]+)', text)
+        password = parse_qs(url.query).get('pwd', [code[1] if code else ''])[0]
+        token = await self.get_stoken(pwd_id, password)
+        owner, rows = await self.get_detail(pwd_id, token)
+        if owner:
+            raise QuarkError('这是自己的分享，请直接在网盘中选中原文件下载。')
+        if not rows:
+            raise QuarkError('分享里没有可转存的文件。')
+        return pwd_id, token, rows
+
+    async def save_share(self, preview, folder_id):
+        pwd_id, token, rows = preview
+        task = await self.get_share_save_task_id(pwd_id, token, [r['fid'] for r in rows],
+                                                 [r['share_fid_token'] for r in rows], folder_id)
+        async with httpx.AsyncClient(trust_env=False, timeout=20) as client:
+            for i in range(50):
+                await asyncio.sleep(1)
+                params = dict(pr='ucpro', fr='pc', uc_param_str='', task_id=task, retry_index=i)
+                response = await client.get(API + 'task', params=params, headers=self.headers)
+                status = api_data(response)['data']['status']
+                if status == 2:
+                    return
+                if status not in (0, 1):
+                    break
+        raise QuarkError('无法确认转存结果，请刷新网盘检查，避免重复转存。')
 
     @staticmethod
     async def download_file(download_url: str, save_path: str, headers: dict) -> None:
-        async with httpx.AsyncClient() as client:
-            timeout = httpx.Timeout(60.0, connect=60.0)
-            async with client.stream("GET", download_url, headers=headers, timeout=timeout) as response:
-                if response.headers.get("content-length") is None:
-                    response.headers["content-length"] = "0"
-                with open(save_path, "wb") as f:
-                    with tqdm(unit="B", unit_scale=True,
-                              desc=os.path.basename(save_path),
-                              ncols=80) as pbar:
-                        async for chunk in response.aiter_bytes():
-                            f.write(chunk)
-                            pbar.update(len(chunk))
+        target = Path(save_path)
+        component(target.name)
+        async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+            await stream_file(client, download_url, target, headers, None, None,
+                              lambda done, total: None, lambda: False)
 
     async def quark_file_download(self, fids: list[str], folder: str = '', folders_map=None) -> None:
         folders_map = folders_map or {}
-        params = {
-            'pr': 'ucpro',
-            'fr': 'pc',
-            'sys': 'win32',
-            've': '2.5.56',
-            'ut': '',
-            'guid': '',
-        }
-
-        data = {
-            'fids': fids
-        }
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                          "Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
-
-            "Accept": "application/json, text/plain, */*",
-            "Content-Type": "application/json",
-            "accept-language": "zh-CN",
-            "origin": "https://pan.quark.cn",
-            "referer": "https://pan.quark.cn/",
-            "cookie": self.cookies
-        }
-
-        download_api = 'https://drive-pc.quark.cn/1/clouddrive/file/download'
-
-        for _ in range(2):
-            async with httpx.AsyncClient() as client:
-                timeout = httpx.Timeout(60.0, connect=60.0)
-                response = await client.post(download_api, json=data, headers=headers, params=params, timeout=timeout)
-                json_data = response.json()
-
-                if json_data.get('code') == 23018:
-                    headers['User-Agent'] = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                                             "(KHTML, like Gecko) quark-cloud-drive/2.5.56 Chrome/100.0.4896.160 "
-                                             "Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch")
+        async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+            for fid in fids:
+                if fid in folders_map:
                     continue
-
-                data_list = json_data.get('data', None)
-                if json_data['status'] != 200:
-                    custom_print(f"文件下载地址列表获取失败, {json_data['message']}", error_msg=True)
-                    return
-                elif data_list:
-                    custom_print('文件下载地址列表获取成功')
-
-                save_folder = 'downloads'  # if folder else 'downloads'
-                os.makedirs(save_folder, exist_ok=True)
-                n = 0
-                for i in data_list:
-                    n += 1
-                    filename = i["file_name"]
-                    custom_print(f'开始下载第{n}个文件-{filename}')
-
-                    # build save path start
-                    base_path = ""
-                    if "pdir_fid" in i:
-                        pdir_fid = i["pdir_fid"]
-                        while pdir_fid in folders_map:
-                            base_path = "/" + folders_map[pdir_fid]["file_name"] + base_path
-                            pdir_fid = folders_map[pdir_fid]["pdir_fid"]
-                    final_save_folder = f"{save_folder}/{base_path}"
-                    os.makedirs(final_save_folder, exist_ok=True)
-                    # build save path stop
-
-                    download_url = i["download_url"]
-                    save_path = os.path.join(final_save_folder, filename)
-                    headers = {
-                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, "
-                                      "like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
-                        "origin": "https://pan.quark.cn",
-                        "referer": "https://pan.quark.cn/",
-                        "cookie": self.cookies
-                    }
-                    await self.download_file(download_url, save_path, headers=headers)
-            return
+                await self.download_one(client, {'fid': fid}, Path('downloads'),
+                                        lambda done, total: None, lambda: False, folders_map)
 
     async def submit_task(self, task_id: str, retry: int = 50) -> bool | dict:
 
@@ -422,7 +333,7 @@ class QuarkPanFileManager:
             submit_url = (f"https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc&uc_param_str=&task_id={task_id}"
                           f"&retry_index={i}&__dt=21192&__t={get_timestamp(13)}")
 
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(trust_env=False) as client:
                 timeout = httpx.Timeout(60.0, connect=60.0)
                 response = await client.get(submit_url, headers=self.headers, timeout=timeout)
                 json_data = response.json()
@@ -528,7 +439,7 @@ class QuarkPanFileManager:
             'uc_param_str': '',
         }
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post('https://drive-pc.quark.cn/1/clouddrive/share', params=params,
                                          json=json_data, headers=self.headers, timeout=timeout)
@@ -543,7 +454,7 @@ class QuarkPanFileManager:
             'task_id': task_id,
             'retry_index': '0',
         }
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.get('https://drive-pc.quark.cn/1/clouddrive/task', params=params,
                                         headers=self.headers, timeout=timeout)
@@ -560,7 +471,7 @@ class QuarkPanFileManager:
         json_data = {
             'share_id': share_id,
         }
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post('https://drive-pc.quark.cn/1/clouddrive/share/password', params=params,
                                          json=json_data, headers=self.headers, timeout=timeout)
@@ -781,6 +692,7 @@ def print_menu() -> None:
 
 
 if __name__ == '__main__':
+    os.makedirs(CONFIG_DIR, exist_ok=True)
     quark_file_manager = QuarkPanFileManager(headless=False, slow_mo=500)
     while True:
         print_menu()
@@ -891,9 +803,7 @@ if __name__ == '__main__':
                         sys.exit(-1)
 
             elif input_text.strip() == '6':
-                save_config(f'{CONFIG_DIR}/cookies.txt', '')
                 quark_file_manager = QuarkPanFileManager(headless=False, slow_mo=500)
-                quark_file_manager.get_cookies()
 
         else:
             custom_print("输入无效，请重新输入")
