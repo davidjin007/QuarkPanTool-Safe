@@ -156,6 +156,34 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.root / '空目录').is_dir())
         self.assertEqual((self.root / '目录/子目录/文件.dat').read_bytes(), b'123')
 
+    async def test_23018_retry_scoped_to_download_api(self):
+        calls = []
+        def handler(request):
+            calls.append(request.headers['user-agent'])
+            if len(calls) == 1:
+                return httpx.Response(400, json={'code': 23018})
+            if len(calls) == 2:
+                return success([dict(row('a', 'demo.txt'), download_url=URL)])
+            return httpx.Response(200, content=b'123')
+        with self.mock_client(handler):
+            await self.manager.download_items([row('a','demo.txt')], self.root, lambda *_: None)
+        self.assertEqual(len(calls), 3)
+        self.assertIn('quark-cloud-drive/', calls[1])
+        self.assertEqual(calls[0], calls[2])
+        self.assertEqual(calls[0], self.manager.headers['user-agent'])
+        self.assertEqual((self.root / 'demo.txt').read_bytes(), b'123')
+
+    async def test_23018_bounded_and_no_retry_for_other_errors(self):
+        for code, expected in [(23018, 2), (31001, 1), (32003, 1)]:
+            calls = []
+            def handler(request):
+                calls.append(request.url.path)
+                return httpx.Response(200, json={'code': code})
+            with self.mock_client(handler), self.assertRaises(QuarkError):
+                await self.manager.download_items([row('a','test.bin')], self.root, lambda *_: None)
+            self.assertEqual(len(calls), expected)
+            self.assertEqual(list(self.root.iterdir()), [])
+
     async def test_repeated_page(self):
         body = {'metadata': {'_total': 2}, 'data': {'list':[row('id','name')]}}
         self.manager.get_sorted_file_list = AsyncMock(return_value=body)

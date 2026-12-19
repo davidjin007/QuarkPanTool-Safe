@@ -10,6 +10,11 @@ import httpx
 
 from quark_login import API, QuarkError
 
+# Retain the upstream QuarkPanTool 0ecfbb0 fallback only for file/download.
+DESKTOP_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) quark-cloud-drive/2.5.56 Chrome/100.0.4896.160 '
+              'Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch')
+
 
 def api_data(response):
     if response.status_code == 401:
@@ -24,7 +29,7 @@ def api_data(response):
     if code == 31001:
         raise QuarkError('请重新登录夸克，再试一次。')
     if code == 23018:
-        raise QuarkError('夸克限制了该文件的网页下载，请用官方客户端。')
+        raise QuarkError('夸克仍限制此文件下载（23018），请使用官方客户端。')
     if code == 32003:
         raise QuarkError('网盘空间不足，请先检查已转存的文件。')
     if (response.status_code != 200 or body.get('status', 200) != 200
@@ -170,8 +175,19 @@ class DownloadMixin:
     async def download_one(self, client, row, folder, report, cancelled, folders_map=None):
         params = dict(pr='ucpro', fr='pc', sys='win32', ve='2.5.56', ut='', guid='')
         check_cancel(cancelled)
-        response = await client.post(API + 'file/download', params=params,
-                                     json={'fids': [row['fid']]}, headers=self.headers)
+        headers = httpx.Headers(self.headers)
+        headers['accept'] = 'application/json, text/plain, */*'
+        payload = {'fids': [row['fid']]}
+        response = await client.post(API + 'file/download', params=params, json=payload, headers=headers)
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if (response.status_code in (200, 400, 403) and isinstance(body, dict)
+                and body.get('code') == 23018):
+            check_cancel(cancelled)
+            headers['user-agent'] = DESKTOP_UA
+            response = await client.post(API + 'file/download', params=params, json=payload, headers=headers)
         items = api_data(response)['data']
         if not isinstance(items, list) or len(items) != 1:
             raise QuarkError('没有取得文件下载地址。')
