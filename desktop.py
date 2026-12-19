@@ -21,7 +21,7 @@ INK, MUTED, TEAL, LINE, WHITE = '#142d38', '#506574', '#006d68', '#d7e0e5', '#ff
 PANEL, LIGHT, ERROR = '#f4f8fa', '#e2f5f1', '#a6261e'
 FONT = 'Microsoft YaHei UI'
 ROOT = [('0', '我的网盘')]
-TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 3'
+TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 4'
 
 
 def size_text(size):
@@ -153,9 +153,14 @@ class App:
         intro = tk.Frame(self.welcome, bg=PANEL)
         intro.place(relx=0.5, rely=0.47, anchor='center')
         self.label(intro, '从你的网盘下载文件', 19, bold=True).pack(pady=px(6))
-        self.label(intro, '在夸克官网选择「手机登录」接收短信验证码，也可以扫码。', 11, color=MUTED).pack()
+        self.label(intro, '在夸克官网扫码，或选择「手机登录」完成验证。', 11, color=MUTED).pack()
         self.login = self.button(intro, '登录夸克网盘', self.sign_in, primary=True)
-        self.login.pack(pady=px(22), ipadx=px(20), ipady=px(3))
+        self.login.pack(pady=px(14), ipadx=px(20), ipady=px(3))
+        self.wide_login = tk.BooleanVar(master=root, value=False)
+        self.wide_toggle = tk.Checkbutton(
+            intro, text='加宽手机登录区（仅在显示不全时勾选）', variable=self.wide_login,
+            font=(FONT, 10), bg=PANEL, activebackground=PANEL, fg=INK, cursor='hand2')
+        self.wide_toggle.pack(pady=(0, px(5)))
         self.label(intro, '登录仅本次有效。手机号和验证码只在官网输入。', 9, color=MUTED).pack()
         self.login.focus_set()
 
@@ -252,6 +257,7 @@ class App:
     def controls(self):
         logged = bool(self.client)
         self.route.configure(state='disabled' if logged or self.busy else 'readonly')
+        self.wide_toggle.configure(state='disabled' if logged or self.busy else 'normal')
         self.workers.configure(state='disabled' if self.busy else 'readonly')
         ready = logged and not self.busy
         selected = len(self.tree.selection())
@@ -356,9 +362,10 @@ class App:
 
     def sign_in(self):
         use_proxy = self.route.current() == 1
+        wide = self.wide_login.get()
         async def login():
             proxy = system_proxy() if use_proxy else None
-            cookies = await QuarkLogin(proxy=proxy).login_async(self.cancelled.is_set)
+            cookies = await QuarkLogin(proxy=proxy, wide_login=wide).login_async(self.cancelled.is_set)
             client = QuarkPanFileManager(cookies=cookies, proxy=proxy)
             return client, await client.list_folder(cancelled=self.cancelled.is_set)
         def success(result):

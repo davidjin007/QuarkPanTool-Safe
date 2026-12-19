@@ -44,7 +44,8 @@ class QuarkError(Exception):
 
 
 class QuarkLogin:
-    def __init__(self, headless: bool = False, slow_mo: int = 0, proxy=None):
+    def __init__(self, headless: bool = False, slow_mo: int = 0, proxy=None, *, wide_login=False):
+        self.wide_login = wide_login
         self.proxy = proxy
         self.headless = headless
         self.slow_mo = slow_mo
@@ -77,7 +78,8 @@ class QuarkLogin:
                 return await pw.chromium.launch(
                     channel=channel, headless=self.headless, slow_mo=self.slow_mo,
                     chromium_sandbox=True, timeout=15000,
-                    proxy=proxy, args=['--start-maximized', '--force-device-scale-factor=1']
+                    proxy=proxy, args=['--start-maximized']
+                    + (['--force-device-scale-factor=1'] if self.wide_login else [])
                     + ([] if proxy else ['--no-proxy-server']),
                 )
             except BrowserError:
@@ -97,7 +99,7 @@ class QuarkLogin:
                     ctx = await browser.new_context(accept_downloads=False, no_viewport=True)
                     page = await ctx.new_page()
                     await page.goto(HOME, wait_until='domcontentloaded', timeout=30000)
-                    if urlsplit(page.url).hostname == 'pan.quark.cn':
+                    if self.wide_login and urlsplit(page.url).hostname == 'pan.quark.cn':
                         try:
                             await page.add_style_tag(content=PHONE_LAYOUT)
                         except BrowserError:

@@ -1,3 +1,4 @@
+import gc
 import tempfile
 import time
 import tkinter as tk
@@ -18,13 +19,19 @@ class DesktopTests(unittest.TestCase):
         self.root = tk.Tk()
         self.root.withdraw()
         self.app = App(self.root)
-        self.addCleanup(self.app.close)
+        self.addCleanup(self.close_window)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.app.dest = Path(temp.name)
         self.dialog = patch('desktop.messagebox.showerror')
         self.alert = self.dialog.start()
         self.addCleanup(self.dialog.stop)
+
+    def close_window(self):
+        # Release Tk resources on the GUI thread before the next worker starts.
+        self.app.close()
+        del self.root, self.app
+        gc.collect()
 
     def wait_idle(self):
         until = time.monotonic() + 5
@@ -70,6 +77,12 @@ class DesktopTests(unittest.TestCase):
             app.account.invoke()
             self.assertIsNone(app.client)
             self.assertFalse(app.rows)
+
+    def test_wide_login_is_optional_and_unchecked(self):
+        self.assertTrue(hasattr(self.app, 'wide_login'))
+        self.assertFalse(self.app.wide_login.get())
+        self.app.wide_toggle.invoke()
+        self.assertTrue(self.app.wide_login.get())
 
     def test_declined_share_never_submitted(self):
         self.app.client = AsyncMock()
