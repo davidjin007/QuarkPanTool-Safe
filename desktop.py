@@ -6,6 +6,7 @@ import queue
 import sys
 import threading
 import time
+from collections import deque
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -14,13 +15,13 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import httpx
 
 from quark import QuarkPanFileManager
-from quark_login import QuarkError, QuarkLogin
+from quark_login import QuarkError, QuarkLogin, system_proxy
 
 INK, MUTED, TEAL, LINE, WHITE = '#142d38', '#506574', '#006d68', '#d7e0e5', '#ffffff'
 PANEL, LIGHT, ERROR = '#f4f8fa', '#e2f5f1', '#a6261e'
 FONT = 'Microsoft YaHei UI'
 ROOT = [('0', '我的网盘')]
-TITLE = 'QuarkPanTool   ·   夸克网盘下载器'
+TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 3'
 
 
 def size_text(size):
@@ -59,6 +60,25 @@ def failure(exc):
     return '未能处理请求，请刷新或重新登录。若仍失败，请检查接口兼容性。'
 
 
+class Meter:
+    def __init__(self, done, now):
+        self.base, self.started = done, now
+        self.samples = deque([(now, done)])
+
+    def read(self, done, total, now):
+        self.samples.append((now, done))
+        while len(self.samples) > 2 and self.samples[1][0] <= now-4:
+            self.samples.popleft()
+        start, first = self.samples[0]
+        speed = max(0, done-first) / max(.01, now-start)
+        average = max(0, done-self.base) / max(.01, now-self.started)
+        eta = '—'
+        if speed > 0 and done < total:
+            seconds = int((total-done)/speed)
+            eta = f'{seconds//3600:02}:{seconds//60%60:02}:{seconds%60:02}'
+        return f'实时 {size_text(speed)}/s    平均 {size_text(average)}/s    剩余 {eta}'
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -74,8 +94,8 @@ class App:
         root.iconbitmap(str(Path(__file__).with_name('favicon.ico')))
         self.scale = max(1, root.winfo_fpixels('1i') / 96)
         px = self.px
-        root.geometry(f'{px(860)}x{px(580)}')
-        root.minsize(px(660), px(450))
+        root.geometry(f'{px(860)}x{px(640)}')
+        root.minsize(px(660), px(510))
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
         self.styles()
@@ -150,13 +170,28 @@ class App:
         self.browse.grid(row=0, column=2)
         self.start = self.button(bottom, '下载所选', self.download, True)
         self.start.grid(row=0, column=3, padx=(px(12), 0))
+        options = tk.Frame(bottom, bg=WHITE)
+        options.grid(row=1, column=0, columnspan=4, sticky='ew', pady=(px(8), 0))
+        def choice(label, values, index, width):
+            self.label(options, label, 10, color=MUTED).pack(side='left')
+            widget = ttk.Combobox(options, values=values, state='readonly', width=width, font=(FONT, 10))
+            widget.current(index)
+            widget.pack(side='left', padx=(px(8),px(16)))
+            return widget
+        self.route = choice('网络', ['直连', '系统代理'], 0, 9)
+        self.workers = choice('线程', [1, 2, 4, 8], 2, 3)
+        self.node = self.label(options, '登录前可选网络模式', 9, color=MUTED)
+        self.node.pack(side='right')
+        self.stats = self.label(bottom, '实时 —    平均 —    剩余 —', 10, color=TEAL, bold=True)
+        self.stats.grid(row=2, column=0, columnspan=4, sticky='w', pady=(px(6),0))
+        self.meter = None
         self.progress = ttk.Progressbar(bottom, maximum=100, length=px(120))
-        self.progress.grid(row=1, column=0, columnspan=4, sticky='ew', pady=(px(14), px(7)))
+        self.progress.grid(row=3, column=0, columnspan=4, sticky='ew', pady=(px(6), px(4)))
         self.notice = self.label(bottom, '', 10, color=MUTED)
-        self.notice.grid(row=2, column=0, columnspan=3, sticky='w')
+        self.notice.grid(row=4, column=0, columnspan=3, sticky='w')
         self.stop = self.button(bottom, '停止', self.stop_job)
-        self.stop.grid(row=2, column=3, sticky='e')
-        bottom.rowconfigure(2, minsize=px(34))
+        self.stop.grid(row=4, column=3, sticky='e')
+        bottom.rowconfigure(4, minsize=px(34))
         self.status('准备就绪')
         self.controls()
         self.poll_id = root.after(75, self.poll)
@@ -216,6 +251,8 @@ class App:
 
     def controls(self):
         logged = bool(self.client)
+        self.route.configure(state='disabled' if logged or self.busy else 'readonly')
+        self.workers.configure(state='disabled' if self.busy else 'readonly')
         ready = logged and not self.busy
         selected = len(self.tree.selection())
         for button, enabled in ((self.back, ready and len(self.trail) > 1), (self.refresh, ready),
@@ -262,6 +299,8 @@ class App:
         if self.busy:
             return
         self.busy, self.can_stop = True, can_stop
+        self.stop.configure(text='停止')
+        self.stats.configure(text='实时 —    平均 —    剩余 —')
         self.cancelled.clear()
         self.progress['value'] = 0
         self.status(message)
@@ -276,19 +315,37 @@ class App:
 
     def poll(self):
         self.poll_id = self.root.after(75, self.poll)
+        now = time.monotonic()
+        if self.meter and now - self.tick >= .5:
+            self.tick = now
+            self.stats.configure(text=self.meter.read(self.done, self.total, now))
         while not self.events.empty():
             event, result = self.events.get()
+            if event == 'mode':
+                label, host = result
+                self.node.configure(text=label + '   ' + clipped(host, 26))
+                self.meter = None
+                continue
             if event == 'progress':
                 idx, name, done, total = result
+                if not self.meter or done < self.done or idx != self.index:
+                    self.meter, self.tick = Meter(done, now), now
+                self.done, self.total, self.index = done, total, idx
                 self.progress['value'] = 100 * done / total if total else 0
                 self.status(f'第 {idx} 个  {clipped(name, 17)}   {size_text(done)} / {size_text(total)}')
                 continue
+            self.meter = None
             self.busy = False
             if self.closing:
                 self.close()
                 return
             self.controls()
             if event == 'error':
+                if self.cancelled.is_set() and self.stop['text'] == '暂停':
+                    self.status('已暂停。保持原保存位置，再点「下载所选」可续传。')
+                    self.stats.configure(text='已暂停   ·   不支持分段的文件将重新下载')
+                    continue
+                self.stats.configure(text='传输未完成')
                 self.progress['value'] = 0
                 self.status(result, True)
                 if not self.cancelled.is_set():
@@ -298,17 +355,22 @@ class App:
                 callback(value)
 
     def sign_in(self):
+        use_proxy = self.route.current() == 1
         async def login():
-            cookies = await QuarkLogin().login_async(self.cancelled.is_set)
-            client = QuarkPanFileManager(cookies=cookies)
+            proxy = system_proxy() if use_proxy else None
+            cookies = await QuarkLogin(proxy=proxy).login_async(self.cancelled.is_set)
+            client = QuarkPanFileManager(cookies=cookies, proxy=proxy)
             return client, await client.list_folder(cancelled=self.cancelled.is_set)
         def success(result):
             self.client, rows = result
+            self.node.configure(text='自动检测分段与续传支持')
             self.display(ROOT, rows)
         self.run('请在夸克官网选「手机登录」或扫码，完成后窗口会自动关闭。', login, success)
 
     def logout(self):
         self.client = None
+        self.node.configure(text='登录前可选网络模式')
+        self.stats.configure(text='实时 —    平均 —    剩余 —')
         self.display(ROOT, [])
         self.progress['value'] = 0
         self.status('已清除本次会话')
@@ -364,6 +426,8 @@ class App:
     def download(self):
         selected = [self.rows[int(key)] for key in self.tree.selection()]
         dest = self.dest
+        self.client.workers = int(self.workers.get())
+        self.client.mode = lambda label, host: self.events.put(('mode', (label, host)))
         last = 0
         def progress(idx, name, done, total):
             nonlocal last
@@ -374,11 +438,13 @@ class App:
 
         def finished(count):
             self.progress['value'] = 100
+            self.stats.configure(text='传输完成')
             self.status(f'已下载 {count} 个文件。保存位置见上方。')
             self.root.title(f'{TITLE}   ·   下载完成' if count else f'{TITLE}   ·   空目录')
 
         self.run('正在准备下载…',
                  lambda: self.client.download_items(selected, dest, progress, self.cancelled.is_set), finished)
+        self.stop.configure(text='暂停')
 
     def stop_job(self):
         self.cancelled.set()

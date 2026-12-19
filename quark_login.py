@@ -2,6 +2,8 @@
 import asyncio
 import re
 import time
+import urllib.request
+from urllib.parse import urlsplit
 
 from playwright.async_api import Error as BrowserError, async_playwright
 
@@ -9,13 +11,41 @@ CONFIG_DIR = './config'
 HOME = 'https://pan.quark.cn/'
 API = 'https://drive-pc.quark.cn/1/clouddrive/'
 
+# Only resize the outer Quark login panel. Leave the embedded page untouched.
+PHONE_LAYOUT = """
+div[class*="LoginComponent--modal--"]:has(iframe.mobile-container) {
+  width: 530px !important; height: auto !important; min-height: 600px !important;
+  margin-left: -130px !important; background-color: white !important;
+}
+div[class*="modal-content"]:has(iframe.mobile-container) {
+  width: 100% !important; height: 410px !important;
+}
+iframe.mobile-container[src^="https://uop.quark.cn/"] {
+  width: 460px !important; height: 410px !important;
+}
+@media (max-width: 980px) {
+  div[class*="LoginComponent--modal--"]:has(iframe.mobile-container) {
+    left: calc(62.5vw - 920px); z-index: 5;
+  }
+}
+"""
+
+
+def system_proxy():
+    value = getattr(urllib.request, 'getproxies_registry', lambda: {})().get('https', '')
+    url = urlsplit(value)
+    if url.scheme != 'http' or not url.hostname or url.username or url.password or not url.port:
+        raise QuarkError('未发现可用的 Windows 手动 HTTP 代理，请选择直连。')
+    return value
+
 
 class QuarkError(Exception):
     """Only fixed, user-facing messages may be shown in the desktop app."""
 
 
 class QuarkLogin:
-    def __init__(self, headless: bool = False, slow_mo: int = 0):
+    def __init__(self, headless: bool = False, slow_mo: int = 0, proxy=None):
+        self.proxy = proxy
         self.headless = headless
         self.slow_mo = slow_mo
         self._cookie = None
@@ -41,16 +71,20 @@ class QuarkLogin:
         return '; '.join(f'{k}={v}' for k, v in cookies_dict.items())
 
     async def open_browser(self, pw):
+        proxy = {'server': self.proxy} if self.proxy else None
         for channel in ('msedge', 'chrome'):
             try:
                 return await pw.chromium.launch(
                     channel=channel, headless=self.headless, slow_mo=self.slow_mo,
                     chromium_sandbox=True, timeout=15000,
+                    proxy=proxy, args=['--start-maximized', '--force-device-scale-factor=1']
+                    + ([] if proxy else ['--no-proxy-server']),
                 )
             except BrowserError:
                 continue
         try:
-            return await pw.firefox.launch(headless=self.headless, slow_mo=self.slow_mo)
+            return await pw.firefox.launch(headless=self.headless, slow_mo=self.slow_mo, proxy=proxy,
+                                           firefox_user_prefs={} if proxy else {'network.proxy.type': 0})
         except BrowserError:
             raise QuarkError('无法启动登录窗口。请安装或更新 Microsoft Edge 或 Chrome。') from None
 
@@ -63,6 +97,11 @@ class QuarkLogin:
                     ctx = await browser.new_context(accept_downloads=False, no_viewport=True)
                     page = await ctx.new_page()
                     await page.goto(HOME, wait_until='domcontentloaded', timeout=30000)
+                    if urlsplit(page.url).hostname == 'pan.quark.cn':
+                        try:
+                            await page.add_style_tag(content=PHONE_LAYOUT)
+                        except BrowserError:
+                            pass  # Keep the official layout if style changes are blocked.
                     for _ in range(1200):
                         if cancelled() or not ctx.pages:
                             raise QuarkError('已取消登录。')

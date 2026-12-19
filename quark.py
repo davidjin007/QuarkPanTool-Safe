@@ -19,7 +19,10 @@ from utils import custom_print, generate_random_code, get_datetime, get_timestam
 
 
 class QuarkPanFileManager(DownloadMixin):
-    def __init__(self, headless: bool = False, slow_mo: int = 0, *, cookies: str | None = None) -> None:
+    def __init__(self, headless: bool = False, slow_mo: int = 0, *, cookies: str | None = None, proxy=None) -> None:
+        self.proxy = proxy
+        self.workers = 4
+        self.mode = lambda label, host: None
         self.headless: bool = headless
         self.slow_mo: int = slow_mo
         self.folder_id: Union[str, None] = None
@@ -37,7 +40,7 @@ class QuarkPanFileManager(DownloadMixin):
         }
 
     def get_cookies(self) -> str:
-        quark_login = QuarkLogin(headless=self.headless, slow_mo=self.slow_mo)
+        quark_login = QuarkLogin(headless=self.headless, slow_mo=self.slow_mo, proxy=self.proxy)
         cookies: str = quark_login.get_cookies()
         return cookies
 
@@ -60,7 +63,7 @@ class QuarkPanFileManager(DownloadMixin):
         }
         api = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token"
         data = {"pwd_id": pwd_id, "passcode": password}
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post(api, json=data, params=params, headers=self.headers, timeout=timeout)
             return api_data(response)['data']['stoken']
@@ -71,7 +74,7 @@ class QuarkPanFileManager(DownloadMixin):
         file_list = []
         seen = set()
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             while True:
                 params = {
                     'pr': 'ucpro',
@@ -138,7 +141,7 @@ class QuarkPanFileManager(DownloadMixin):
             '__t': get_timestamp(13),
         }
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.get('https://drive-pc.quark.cn/1/clouddrive/file/sort', params=params,
                                         headers=self.headers, timeout=timeout)
@@ -151,7 +154,7 @@ class QuarkPanFileManager(DownloadMixin):
             'platform': 'pc',
         }
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.get('https://pan.quark.cn/account/info', params=params,
                                         headers=self.headers, timeout=timeout)
@@ -179,7 +182,7 @@ class QuarkPanFileManager(DownloadMixin):
             'dir_init_lock': False,
         }
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post('https://drive-pc.quark.cn/1/clouddrive/file', params=params,
                                          json=json_data, headers=self.headers, timeout=timeout)
@@ -270,7 +273,7 @@ class QuarkPanFileManager(DownloadMixin):
                 "to_pdir_fid": to_pdir_fid, "pwd_id": pwd_id,
                 "stoken": stoken, "pdir_fid": "0", "scene": "link"}
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post(task_url, json=data, headers=self.headers, params=params, timeout=timeout)
             task_id = api_data(response)['data']['task_id']
@@ -296,7 +299,7 @@ class QuarkPanFileManager(DownloadMixin):
         pwd_id, token, rows = preview
         task = await self.get_share_save_task_id(pwd_id, token, [r['fid'] for r in rows],
                                                  [r['share_fid_token'] for r in rows], folder_id)
-        async with httpx.AsyncClient(trust_env=False, timeout=20) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy, timeout=20) as client:
             for i in range(50):
                 await asyncio.sleep(1)
                 params = dict(pr='ucpro', fr='pc', uc_param_str='', task_id=task, retry_index=i)
@@ -318,7 +321,7 @@ class QuarkPanFileManager(DownloadMixin):
 
     async def quark_file_download(self, fids: list[str], folder: str = '', folders_map=None) -> None:
         folders_map = folders_map or {}
-        async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy, timeout=30) as client:
             for fid in fids:
                 if fid in folders_map:
                     continue
@@ -333,7 +336,7 @@ class QuarkPanFileManager(DownloadMixin):
             submit_url = (f"https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc&uc_param_str=&task_id={task_id}"
                           f"&retry_index={i}&__dt=21192&__t={get_timestamp(13)}")
 
-            async with httpx.AsyncClient(trust_env=False) as client:
+            async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
                 timeout = httpx.Timeout(60.0, connect=60.0)
                 response = await client.get(submit_url, headers=self.headers, timeout=timeout)
                 json_data = response.json()
@@ -439,7 +442,7 @@ class QuarkPanFileManager(DownloadMixin):
             'uc_param_str': '',
         }
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post('https://drive-pc.quark.cn/1/clouddrive/share', params=params,
                                          json=json_data, headers=self.headers, timeout=timeout)
@@ -454,7 +457,7 @@ class QuarkPanFileManager(DownloadMixin):
             'task_id': task_id,
             'retry_index': '0',
         }
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.get('https://drive-pc.quark.cn/1/clouddrive/task', params=params,
                                         headers=self.headers, timeout=timeout)
@@ -471,7 +474,7 @@ class QuarkPanFileManager(DownloadMixin):
         json_data = {
             'share_id': share_id,
         }
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy) as client:
             timeout = httpx.Timeout(60.0, connect=60.0)
             response = await client.post('https://drive-pc.quark.cn/1/clouddrive/share/password', params=params,
                                          json=json_data, headers=self.headers, timeout=timeout)

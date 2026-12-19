@@ -1,0 +1,120 @@
+import hashlib
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+from desktop import Meter
+from quark_login import QuarkError
+from segments import ranges, MIN_SIZE
+
+CLIENT = httpx.Client
+
+
+class Ranges(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.target = Path(tmp.name) / 'test.bin'
+        self.data = bytes(range(251)) * 5000
+        self.assertGreater(len(self.data), MIN_SIZE)
+        self.tag = '"version1"'
+        self.requests = []
+        self.progress = []
+        self.threads = set()
+        self.cancel = threading.Event()
+        self.md5 = hashlib.md5(self.data, usedforsecurity=False).hexdigest()
+
+    def handler(self, req):
+        start, end = map(int,req.headers['range'][6:].split('-'))
+        if end:
+            self.threads.add(threading.get_ident())
+            self.requests.append((start,end))
+            time.sleep(.01)
+        return httpx.Response(206, content=self.data[start:end+1],
+                              headers={'Content-Range':f'bytes {start}-{end}/{len(self.data)}',
+                                       'ETag': self.tag})
+
+    def run_transfer(self, handler=None, pause=False, workers=4):
+        def report(done,total):
+            self.progress.append(done)
+            if pause and done >= 65536:
+                self.cancel.set()
+        with patch('segments.httpx.Client',side_effect=lambda **kw: CLIENT(
+                transport=httpx.MockTransport(handler or self.handler), **kw)):
+            return ranges('https://dl.quark.cn/data?sign=SECRET', {'cookie':'SECRET'},
+                          self.target,'fid',len(self.data),self.md5,workers,None,report,
+                          self.cancel.is_set,lambda *_:None)
+
+    def test_real_worker_threads_and_exact_bytes(self):
+        self.assertTrue(self.run_transfer())
+        self.assertGreater(len(self.threads),1)
+        self.assertLessEqual(len(self.threads),4)
+        self.assertEqual(self.target.read_bytes(),self.data)
+        self.assertEqual(self.progress, sorted(self.progress))
+        self.assertEqual(list(self.target.parent.iterdir()),[self.target])
+
+    def test_pause_then_resume_with_changed_worker_count(self):
+        with self.assertRaises(QuarkError):
+            self.run_transfer(pause=True,workers=1)
+        self.assertFalse(self.target.exists())
+        state = next(self.target.parent.glob('*.json'))
+        self.assertNotIn('SECRET',state.read_text())
+        paused = self.progress[-1]
+        self.cancel.clear()
+        self.requests.clear()
+        self.assertTrue(self.run_transfer())
+        self.assertEqual(sum(b-a+1 for a,b in self.requests), len(self.data)-paused)
+        self.assertEqual(self.target.read_bytes(),self.data)
+
+    def test_changed_identity_and_corrupt_part(self):
+        with self.assertRaises(QuarkError):
+            self.run_transfer(pause=True,workers=1)
+        with next(self.target.parent.glob('*.part')).open('r+b') as f:
+            f.write(b'bad')
+        self.cancel.clear()
+        self.requests.clear()
+        self.assertTrue(self.run_transfer())
+        self.assertIn(0,[a for a,b in self.requests])
+        self.assertEqual(self.target.read_bytes(),self.data)
+
+    def test_new_etag_restarts_without_md5(self):
+        self.md5 = None
+        with self.assertRaises(QuarkError):
+            self.run_transfer(pause=True,workers=1)
+        self.cancel.clear()
+        self.tag = '"version2"'
+        self.requests.clear()
+        self.assertTrue(self.run_transfer())
+        self.assertEqual(sum(b-a+1 for a,b in self.requests),len(self.data))
+
+    def test_no_ranges_fallback(self):
+        self.assertFalse(self.run_transfer(lambda req: httpx.Response(200,content=b'whole')))
+        self.assertFalse(self.target.exists())
+
+    def test_wrong_content_range(self):
+        def handler(req):
+            response = self.handler(req)
+            if req.headers['range'] != 'bytes=0-0':
+                response.headers['content-range'] = 'bytes 1-2/3'
+            return response
+        with self.assertRaises(QuarkError):
+            self.run_transfer(handler)
+        self.assertFalse(self.target.exists())
+
+    def test_checksum_failure(self):
+        self.md5 = '0'*32
+        with self.assertRaises(QuarkError):
+            self.run_transfer()
+        self.assertFalse(self.target.exists())
+
+    def test_meter_ignores_resumed_bytes_and_stall(self):
+        meter = Meter(1000000,0)
+        self.assertIn('实时 1.0 KB/s',meter.read(1001024,1100000,1))
+        for second in range(2,8):
+            status = meter.read(1001024,1100000,second)
+        self.assertIn('实时 0 B/s',status)

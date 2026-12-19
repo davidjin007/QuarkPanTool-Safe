@@ -59,6 +59,7 @@ def component(name):
             or PureWindowsPath(name).drive
             or re.fullmatch(r'(?i)(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])',
                             name.split('.')[0].rstrip())
+            or name.lower().startswith('.qpt-')
             or name.lower() in ('desktop.ini', 'autorun.inf')):
         raise QuarkError('文件名或目录名不适用于 Windows，已停止写入。')
     return name
@@ -81,6 +82,16 @@ def local_folder(root, parts):
 def check_cancel(cancelled):
     if cancelled():
         raise QuarkError('操作已停止，之前完成的文件已保留。')
+
+
+def mark_internet(temp):
+    if os.name == 'nt':
+        # Preserve the Windows Internet zone on NTFS, without the signed URL.
+        try:
+            with open(str(temp) + ':Zone.Identifier', 'w', encoding='ascii') as zone:
+                zone.write('[ZoneTransfer]\nZoneId=3\n')
+        except OSError:
+            raise QuarkError('无法标记网络文件来源，请换用本地 NTFS 文件夹。') from None
 
 
 def publish(temp, target):
@@ -122,7 +133,7 @@ async def stream_file(client, value, target, headers, expected, checksum, report
             try:
                 with tempfile.NamedTemporaryFile(dir=target.parent, suffix='.part', delete=False) as out:
                     temp = Path(out.name)
-                    async for chunk in response.aiter_bytes(256 * 1024):
+                    async for chunk in response.aiter_bytes(16 * 1024):
                         check_cancel(cancelled)
                         written += len(chunk)
                         if written > expected:
@@ -134,13 +145,7 @@ async def stream_file(client, value, target, headers, expected, checksum, report
                 check_cancel(cancelled)
                 if written != expected or (digest and digest.hexdigest() != checksum.lower()):
                     raise QuarkError('文件不完整或校验不一致，请重试。')
-                if os.name == 'nt':
-                    # Preserve the Windows Internet zone on NTFS, without the signed URL.
-                    try:
-                        with open(str(temp) + ':Zone.Identifier', 'w', encoding='ascii') as zone:
-                            zone.write('[ZoneTransfer]\nZoneId=3\n')
-                    except OSError:
-                        raise QuarkError('无法标记网络文件来源，请换用本地 NTFS 文件夹。') from None
+                mark_internet(temp)
                 publish(temp, target)
                 return
             finally:
@@ -214,6 +219,12 @@ class DownloadMixin:
         checksum = row.get('md5') or info.get('md5')
         if not re.fullmatch('[a-fA-F0-9]{32}', str(checksum)):
             checksum = None
+        from segments import ranges
+        if await asyncio.to_thread(ranges, info['download_url'], self.headers, target, row['fid'], int(size),
+                              checksum, self.workers, self.proxy, report, cancelled, self.mode):
+            return
+        self.mode('单连接', download_url(info['download_url']).host)
+        report(0, int(size))
         await stream_file(client, info['download_url'], target, self.headers,
                           int(size), checksum, report, cancelled)
 
@@ -221,7 +232,7 @@ class DownloadMixin:
         # Iterate every sibling even when a folder at the same level is empty.
         pending = [(row, ()) for row in reversed(rows)]
         visited, count = set(), 0
-        async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy, timeout=30) as client:
             while pending:
                 check_cancel(cancelled)
                 row, parts = pending.pop()
