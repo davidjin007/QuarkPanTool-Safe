@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "QuarkPanTool · 连接桌面下载器",
+  "version": "0.1.0.5",
+  "description": "点击后连接本机下载器，使用当前 Chrome 的夸克登录状态。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAm4+uPYLag74hnMiT8Y/4vYRHaH5ihq8ka8VwMfRZNBDt59aWaQEwhmESXDCLLz4htm+OvbOvW0Hccvdyhpxr39gYwKFlXuarlFdvopeaLLFhcV4CAoGYKQHmC1Px90Cgcqncxl7Y/dBOgGk0Sb0CbcxJniWqcjOfjzCZFcf+oeDxrX2BOpAnyHtWfGGpgPfENc0Q/9nXrKKbBEz/VOz1+mVoS0j5W6wOTa5JC7PVUd5UUepFeBaNoA20k1mJE+ZeVTSHliZIQIGgtQbwGzJ+rC+A6+Nw8nCr/fkOkYlrRQhxhUrzC4+DwUXLs6e7BNdG4VSQVkibxmui+Sro/qH0pQIDAQAB",
+  "action": {"default_title": "连接 QuarkPanTool"},
+  "permissions": ["nativeMessaging"],
+  "host_permissions": ["https://*.quark.cn/*"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src https://*.quark.cn"
+  }
+}

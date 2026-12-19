@@ -1,0 +1,4 @@
+httpx==0.29.0
+prettytable==3.19.0
+colorama==0.4.6
+pyinstaller==6.22.3

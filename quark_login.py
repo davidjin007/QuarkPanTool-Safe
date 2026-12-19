@@ -5,8 +5,6 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 
-from playwright.async_api import Error as BrowserError, async_playwright
-
 CONFIG_DIR = './config'
 HOME = 'https://pan.quark.cn/'
 API = 'https://drive-pc.quark.cn/1/clouddrive/'
@@ -72,6 +70,7 @@ class QuarkLogin:
         return '; '.join(f'{k}={v}' for k, v in cookies_dict.items())
 
     async def open_browser(self, pw):
+        from playwright.async_api import Error as BrowserError
         proxy = {'server': self.proxy} if self.proxy else None
         for channel in ('msedge', 'chrome'):
             try:
@@ -91,6 +90,7 @@ class QuarkLogin:
             raise QuarkError('无法启动登录窗口。请安装或更新 Microsoft Edge 或 Chrome。') from None
 
     async def login_async(self, cancelled=lambda: False):
+        from playwright.async_api import Error as BrowserError, async_playwright
         self._cookie = None
         try:
             async with async_playwright() as pw:

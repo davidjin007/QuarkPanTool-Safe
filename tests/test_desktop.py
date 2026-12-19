@@ -89,3 +89,18 @@ class DesktopTests(unittest.TestCase):
         with patch('desktop.messagebox.askyesno', return_value=False):
             self.app.confirm_share(('id','token',[row('a','file')]))
         self.app.client.save_share.assert_not_called()
+
+    def test_chrome_connect_and_disconnect_without_playwright(self):
+        from test_chrome import FakePort
+        port = FakePort()
+        self.app.close()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = App(self.root, bridge=port)
+        self.assertTrue(self.app.route.instate(['disabled']))
+        with patch.object(QuarkLogin,'login_async',side_effect=AssertionError('legacy login')):
+            self.app.login.invoke()
+            self.wait_idle()
+        self.assertEqual(self.app.rows[0]['file_name'], 'example.bin')
+        self.app.account.invoke()
+        self.assertEqual(self.app.rows, [])

@@ -15,20 +15,20 @@ DIST = ROOT / 'dist'
 APP = 'QuarkPanTool'
 
 
-def include_notices(bundle):
+def include_notices(bundle, lock='windows.lock'):
     licenses = bundle / 'licenses'
     licenses.mkdir()
     shutil.copyfile(Path(sys.base_prefix) / 'LICENSE.txt', licenses / 'Python.txt')
-    for name in re.findall(r'^([\w-]+)==', (ROOT / 'windows.lock').read_text(), re.M):
+    for name in re.findall(r'^([\w-]+)==', (ROOT / lock).read_text(), re.M):
         package = importlib.metadata.distribution(name)
         for item in package.files or []:
             if '.dist-info/' in str(item) and item.name.lower().startswith(('license','copying','notice')):
                 shutil.copyfile(package.locate_file(item), licenses / f'{name}-{item.name}.txt')
-    for name in ('README.md', 'LICENSE', 'windows.lock', 'SECURITY.md'):
+    for name in ('README.md', 'LICENSE', lock, 'SECURITY.md'):
         shutil.copyfile(ROOT / name, bundle / name)
 
 
-def build(version):
+def build(version, chrome=False):
     if platform.system() != 'Windows' or platform.machine() != 'AMD64':
         raise SystemExit('Use Windows x64')
     if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[a-z0-9.]+)?', version):
@@ -38,18 +38,41 @@ def build(version):
     checksum = archive.with_suffix('.zip.sha256')
     if any(path.exists() for path in (output, archive, checksum)):
         raise SystemExit('Version already built. Choose a new version or move the previous local build.')
-    subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'], cwd=ROOT, check=True)
+    if chrome:
+        from chrome_link import ORIGIN, host_config, frame
+        import json
+        suites = [p.stem for p in sorted((ROOT/'tests').glob('test_*.py'))
+                  if p.name != 'test_login_layout.py']  # Beta 4 Playwright-only test
+        subprocess.run([sys.executable, '-X', 'utf8', '-c',
+                        "import sys,unittest; sys.path.insert(0,'tests'); unittest.main(module=None)",
+                        *suites], cwd=ROOT, check=True)
+        subprocess.run(['node', '--test', 'tests/extension.test.mjs'], cwd=ROOT, check=True)
+    else:
+        subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'], cwd=ROOT, check=True)
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as work:
         subprocess.run([
-            sys.executable, '-m', 'PyInstaller', '--windowed', '--onedir', '--noupx',
+            sys.executable, '-m', 'PyInstaller', '--onedir', '--noupx',
+            *(['--console','--hide-console','hide-early','--exclude-module','playwright']
+              if chrome else ['--windowed']),
             '--name', APP, '--icon', str(ROOT / 'favicon.ico'),
             '--add-data', f'{ROOT / "favicon.ico"};.', '--specpath', work, '--workpath', work,
-            '--distpath', str(output), str(ROOT / 'desktop.py')
+            '--distpath', str(output), str(ROOT / ('chrome_app.py' if chrome else 'desktop.py'))
         ], cwd=ROOT, check=True)
     bundle = output / APP
-    include_notices(bundle)
+    include_notices(bundle, 'chrome-windows.lock' if chrome else 'windows.lock')
+    if chrome:
+        (bundle / 'native.json').write_text(json.dumps(host_config(),indent=2), encoding='utf8')
+        (bundle / 'chrome').mkdir()
+        for name in ('manifest.json','session.mjs','worker.js','help.html'):
+            shutil.copyfile(ROOT/'chrome'/name, bundle/'chrome'/name)
     subprocess.run([str(bundle / (APP + '.exe')), '--check'], cwd=output, timeout=120, check=True)
+    if chrome:
+        result = subprocess.run([str(bundle/(APP+'.exe')), ORIGIN, '--parent-window=0'],
+                                cwd=bundle,input=b'', capture_output=True, timeout=20, check=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.stdout != frame({'op':'ready'}) or result.stderr:
+            raise RuntimeError('Native messaging startup failed')
     with ZipFile(archive, 'x', ZIP_DEFLATED) as z:
         for file in sorted(bundle.rglob('*')):
             if file.is_file():
@@ -61,4 +84,4 @@ def build(version):
 
 
 if __name__ == '__main__':
-    build(sys.argv[1])
+    build(sys.argv[1], chrome='--chrome' in sys.argv[2:])

@@ -80,14 +80,16 @@ class Meter:
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, bridge=None):
+        self.bridge = bridge
+        self.title = TITLE if bridge is None else 'QuarkPanTool   ·   Chrome 版   ·   Beta 5'
         self.root = root
         self.client, self.busy, self.closing = None, False, False
         self.trail, self.rows = ROOT, []
         self.events = queue.SimpleQueue()
         self.cancelled = threading.Event()
         self.dest = Path.home() / 'Downloads' / 'QuarkPanTool'
-        root.title(TITLE)
+        root.title(self.title)
         root.configure(bg=WHITE)
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.report_callback_exception = lambda typ, error, tb: self.status(failure(error), True)
@@ -104,7 +106,7 @@ class App:
         top.grid(sticky='ew')
         self.logo(top)
         self.label(top, '夸克网盘下载器', 14, bold=True).pack(side='left', padx=px(10))
-        self.account = self.button(top, '退出登录', self.logout)
+        self.account = self.button(top, '退出登录' if bridge is None else '断开网盘', self.logout)
         self.session = self.label(top, '临时会话', 10, color=MUTED)
         self.session.pack(side='right', padx=px(12))
 
@@ -153,15 +155,26 @@ class App:
         intro = tk.Frame(self.welcome, bg=PANEL)
         intro.place(relx=0.5, rely=0.47, anchor='center')
         self.label(intro, '从你的网盘下载文件', 19, bold=True).pack(pady=px(6))
-        self.label(intro, '在夸克官网扫码，或选择「手机登录」完成验证。', 11, color=MUTED).pack()
-        self.login = self.button(intro, '登录夸克网盘', self.sign_in, primary=True)
-        self.login.pack(pady=px(14), ipadx=px(20), ipady=px(3))
+        self.home = None
         self.wide_login = tk.BooleanVar(master=root, value=False)
-        self.wide_toggle = tk.Checkbutton(
-            intro, text='加宽手机登录区（仅在显示不全时勾选）', variable=self.wide_login,
-            font=(FONT, 10), bg=PANEL, activebackground=PANEL, fg=INK, cursor='hand2')
-        self.wide_toggle.pack(pady=(0, px(5)))
-        self.label(intro, '登录仅本次有效。手机号和验证码只在官网输入。', 9, color=MUTED).pack()
+        if bridge is None:
+            self.label(intro, '在夸克官网扫码，或选择「手机登录」完成验证。', 11, color=MUTED).pack()
+            self.login = self.button(intro, '登录夸克网盘', self.sign_in, primary=True)
+            self.login.pack(pady=px(14), ipadx=px(20), ipady=px(3))
+            self.wide_toggle = tk.Checkbutton(
+                intro, text='加宽手机登录区（仅在显示不全时勾选）', variable=self.wide_login,
+                font=(FONT, 10), bg=PANEL, activebackground=PANEL, fg=INK, cursor='hand2')
+            self.wide_toggle.pack(pady=(0, px(5)))
+            self.label(intro, '登录仅本次有效。手机号和验证码只在官网输入。', 9, color=MUTED).pack()
+        else:
+            self.label(intro, '已连接当前 Chrome。登录过夸克可直接读取网盘。', 11, color=MUTED).pack()
+            actions = tk.Frame(intro, bg=PANEL)
+            actions.pack(pady=px(18))
+            self.home = self.button(actions, '在 Chrome 打开夸克官网', self.open_home)
+            self.home.pack(side='left', padx=px(6), ipady=px(3))
+            self.login = self.button(actions, '读取我的网盘', self.sign_in, primary=True)
+            self.login.pack(side='left', padx=px(6), ipady=px(3))
+            self.label(intro, '账号验证只在官网进行。关闭下载器不会退出 Chrome 里的夸克账号。', 9, color=MUTED).pack()
         self.login.focus_set()
 
         bottom = tk.Frame(root, bg=WHITE, padx=px(22), pady=px(14))
@@ -183,9 +196,10 @@ class App:
             widget.current(index)
             widget.pack(side='left', padx=(px(8),px(16)))
             return widget
-        self.route = choice('网络', ['直连', '系统代理'], 0, 9)
+        self.route = choice('网络', ['直连', '系统代理'] if bridge is None else ['跟随 Chrome'], 0, 12)
         self.workers = choice('线程', [1, 2, 4, 8], 2, 3)
-        self.node = self.label(options, '登录前可选网络模式', 9, color=MUTED)
+        self.node_hint = '登录前可选网络模式' if bridge is None else '浏览器会话'
+        self.node = self.label(options, self.node_hint, 9, color=MUTED)
         self.node.pack(side='right')
         self.stats = self.label(bottom, '实时 —    平均 —    剩余 —', 10, color=TEAL, bold=True)
         self.stats.grid(row=2, column=0, columnspan=4, sticky='w', pady=(px(6),0))
@@ -256,8 +270,11 @@ class App:
 
     def controls(self):
         logged = bool(self.client)
-        self.route.configure(state='disabled' if logged or self.busy else 'readonly')
-        self.wide_toggle.configure(state='disabled' if logged or self.busy else 'normal')
+        self.route.configure(state='disabled' if logged or self.busy or self.bridge is not None else 'readonly')
+        if self.home is None:
+            self.wide_toggle.configure(state='disabled' if logged or self.busy else 'normal')
+        else:
+            self.home.configure(state='disabled' if self.busy else 'normal')
         self.workers.configure(state='disabled' if self.busy else 'readonly')
         ready = logged and not self.busy
         selected = len(self.tree.selection())
@@ -275,7 +292,8 @@ class App:
             self.files.grid_remove()
             self.welcome.grid()
             self.account.pack_forget()
-        self.session.configure(text='临时会话' if logged else '未登录')
+        self.session.configure(text=('Chrome 会话' if self.bridge is not None else '临时会话')
+                               if logged else ('已连接 Chrome' if self.bridge is not None else '未登录'))
         if self.busy and self.can_stop:
             self.stop.grid()
         else:
@@ -285,7 +303,7 @@ class App:
         state = '操作未完成' if error else '已登录' if self.client else '未登录'
         if self.busy:
             state = '处理中' if self.client else '等待登录'
-        self.root.title(f'{TITLE}   ·   {state}')
+        self.root.title(f'{self.title}   ·   {state}')
         self.notice.configure(text=clipped(text, 38), fg=ERROR if error else MUTED)
 
     def show_folder(self):
@@ -321,6 +339,14 @@ class App:
 
     def poll(self):
         self.poll_id = self.root.after(75, self.poll)
+        if self.bridge is not None:
+            if self.bridge.closed.is_set() and not self.busy:
+                self.close()
+                return
+            if self.bridge.focus.is_set():
+                self.bridge.focus.clear()
+                self.root.deiconify()
+                self.root.lift()
         now = time.monotonic()
         if self.meter and now - self.tick >= .5:
             self.tick = now
@@ -360,10 +386,17 @@ class App:
                 callback, value = result
                 callback(value)
 
+    def open_home(self):
+        self.run('正在打开夸克官网…', lambda: asyncio.to_thread(self.bridge.call, 'home'),
+                 lambda _: self.status('请在 Chrome 登录后，点击「读取我的网盘」。'), can_stop=False)
+
     def sign_in(self):
         use_proxy = self.route.current() == 1
         wide = self.wide_login.get()
         async def login():
+            if self.bridge is not None:
+                client = QuarkPanFileManager(bridge=self.bridge)
+                return client, await client.list_folder(cancelled=self.cancelled.is_set)
             proxy = system_proxy() if use_proxy else None
             cookies = await QuarkLogin(proxy=proxy, wide_login=wide).login_async(self.cancelled.is_set)
             client = QuarkPanFileManager(cookies=cookies, proxy=proxy)
@@ -372,15 +405,16 @@ class App:
             self.client, rows = result
             self.node.configure(text='自动检测分段与续传支持')
             self.display(ROOT, rows)
-        self.run('请在夸克官网选「手机登录」或扫码，完成后窗口会自动关闭。', login, success)
+        self.run('通过 Chrome 读取网盘…' if self.bridge is not None else
+                 '请在夸克官网选「手机登录」或扫码，完成后窗口会自动关闭。', login, success)
 
     def logout(self):
         self.client = None
-        self.node.configure(text='登录前可选网络模式')
+        self.node.configure(text=self.node_hint)
         self.stats.configure(text='实时 —    平均 —    剩余 —')
         self.display(ROOT, [])
         self.progress['value'] = 0
-        self.status('已清除本次会话')
+        self.status('已断开，Chrome 登录状态未改变。' if self.bridge is not None else '已清除本次会话')
 
     def display(self, trail, rows):
         self.trail, self.rows = trail, rows
@@ -447,7 +481,7 @@ class App:
             self.progress['value'] = 100
             self.stats.configure(text='传输完成')
             self.status(f'已下载 {count} 个文件。保存位置见上方。')
-            self.root.title(f'{TITLE}   ·   下载完成' if count else f'{TITLE}   ·   空目录')
+            self.root.title(f'{self.title}   ·   下载完成' if count else f'{self.title}   ·   空目录')
 
         self.run('正在准备下载…',
                  lambda: self.client.download_items(selected, dest, progress, self.cancelled.is_set), finished)

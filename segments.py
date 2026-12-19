@@ -62,13 +62,17 @@ def exclusive(path):
         yield
 
 
-def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, cancelled, mode):
+def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, cancelled, mode, bridge=None):
     if size < MIN_SIZE:
         return False
     if workers not in (1, 2, 4, 8):
         raise QuarkError('请选择 1、2、4 或 8 个下载线程。')
     check_cancel(cancelled)
-    with httpx.Client(trust_env=False, proxy=proxy, timeout=30) as client:
+    options = {'proxy': proxy}
+    if bridge is not None:
+        from chrome_link import ChromeTransport
+        options = {'transport': ChromeTransport(bridge)}
+    with httpx.Client(trust_env=False, timeout=30, **options) as client:
         with request(client, url, headers, 0, 0) as probe:
             if probe.status_code in (200, 400, 403, 405, 416, 501):
                 return False

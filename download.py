@@ -155,6 +155,12 @@ async def stream_file(client, value, target, headers, expected, checksum, report
 
 
 class DownloadMixin:
+    def network(self, **options):
+        if self.bridge is not None:
+            from chrome_link import ChromeTransport
+            return httpx.AsyncClient(trust_env=False, transport=ChromeTransport(self.bridge), **options)
+        return httpx.AsyncClient(trust_env=False, proxy=self.proxy, **options)
+
     async def list_folder(self, fid='0', cancelled=lambda: False):
         result, seen = [], set()
         for page in range(1, 10001):
@@ -188,7 +194,7 @@ class DownloadMixin:
             body = response.json()
         except ValueError:
             body = None
-        if (response.status_code in (200, 400, 403) and isinstance(body, dict)
+        if (self.bridge is None and response.status_code in (200, 400, 403) and isinstance(body, dict)
                 and body.get('code') == 23018):
             check_cancel(cancelled)
             headers['user-agent'] = DESKTOP_UA
@@ -221,7 +227,7 @@ class DownloadMixin:
             checksum = None
         from segments import ranges
         if await asyncio.to_thread(ranges, info['download_url'], self.headers, target, row['fid'], int(size),
-                              checksum, self.workers, self.proxy, report, cancelled, self.mode):
+                                   checksum, self.workers, self.proxy, report, cancelled, self.mode, self.bridge):
             return
         self.mode('单连接', download_url(info['download_url']).host)
         report(0, int(size))
@@ -232,7 +238,7 @@ class DownloadMixin:
         # Iterate every sibling even when a folder at the same level is empty.
         pending = [(row, ()) for row in reversed(rows)]
         visited, count = set(), 0
-        async with httpx.AsyncClient(trust_env=False, proxy=self.proxy, timeout=30) as client:
+        async with self.network(timeout=30) as client:
             while pending:
                 check_cancel(cancelled)
                 row, parts = pending.pop()
