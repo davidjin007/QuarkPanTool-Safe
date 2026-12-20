@@ -7,10 +7,12 @@
 - 使用 [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)。连接只允许 `chrome-extension://hkmndceakaipacjmfaabdmmfmpfadccb/`，仅交换标准输入输出中的消息，不监听网络端口。安装时由本人确认登记 `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.quarkpantool.desktop`，其默认值指向解压目录的 native.json。程序不自行安装扩展，不改浏览器安全设置。
 - 扩展仅申请 nativeMessaging 和 `https://*.quark.cn/*` 站点访问权，后者涵盖夸克的 HTTPS 子域，因此请核对来源并保护解压目录。扩展 ID 不能证明程序来源。扩展不申请 cookies、浏览历史、调试或脚本注入权限，无页面脚本。使用者在正常的官网流程中登录，是否携带会话由 [Chrome 的站点策略](https://developer.chrome.com/docs/extensions/develop/concepts/storage-and-cookies) 决定。
 - 只向固定的网盘列表、下载和分享转存接口发出指定类型的请求，并可读取本次下载接口给出的 HTTPS 夸克文件地址。拒绝自动重定向。实际签名下载链接留在扩展内，桌面程序仅接收本次传输的临时引用、节点域名、文件信息、文件数据及必要的分享任务字段。用户提交的分享地址、提取码及分享任务令牌只在处理时使用。请勿把这些数据、二维码或登录信息粘贴到工单。
-- 关闭桌面程序不退出 Chrome 账号，站点数据由浏览器管理。若电脑由多人使用，请在官网自行退出。Chrome 版不附带 Playwright，旧版说明仅适用于 Beta 4 或旧版命令行。
+- 关闭桌面程序不退出 Chrome 账号，站点数据由浏览器管理。若电脑由多人使用，请在官网自行退出。Beta 5 扩展版不附带 Playwright。
 - 扩展和桌面程序均能代表当前用户执行获准的操作，勿从不可信位置加载。若需停用，请在 Chrome 关闭或移除扩展，双击 EXE 并选择「撤销登记」。
 
-## 旧版 Beta 4 登录与网络
+## 独立版 Beta 6 和 Beta 4 登录与网络
+
+- Beta 6 仅调整手机登录区的外层布局。验证与短信发送由夸克处理。对 `uop.quark.cn` 的页面、脚本及接口请求失败，下载器仅显示固定提示或 HTTP 状态码。诊断不读取请求正文或响应正文，不保存网络日志。即使 HTTP 返回 200，官网也可能拒绝验证。
 
 - 删除原来两处动态求值和明文 Cookie 文件的读写。使用 Playwright 的[临时浏览器上下文](https://playwright.dev/python/docs/api/class-browsercontext)，不连接个人浏览器配置。网页由夸克提供，网页可能加载外部资源。不要在聊天、工单或截图中提供手机号、验证码、Cookie、提取码或带签名的下载地址。
 - 仅取适用于网盘接口、未过期、路径为根且域为 `.quark.cn` 的共享 Cookie。应用请求通过 HTTPS 访问固定的夸克 API，下载地址及每次跳转都限制在 `quark.cn` 及其子域，使用标准 HTTPS 端口。HTTPX 不读取环境代理设置。浏览器和下载默认直连。可在登录前选择 Windows 手动 HTTP 代理，请仅使用可信代理。

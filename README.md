@@ -2,6 +2,16 @@
 
 这是 [ihmily/QuarkPanTool](https://github.com/ihmily/QuarkPanTool/tree/0ecfbb0152da0d3364bbee32cbf30a1b0ab31b4a) 的非官方改造版，沿用 [Apache 2.0](LICENSE)。本版新增中文桌面窗口，重写了登录和下载流程。仓库名中的 Safe 表示改造目标，不代表独立安全认证。
 
+## Beta 6 · 独立登录版
+
+[下载 Windows x64 测试包](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.6)。沿用 Beta 4 的独立窗口。完整解压到新目录，保留同级 `_internal`，双击 `QuarkPanTool.exe`。无需扩展、登记本机程序或管理员权限。测试包未签名，请核对 SHA-256。
+
+1. 点「登录夸克网盘」。默认先尝试启动 Chrome，无法启动再试 Edge。也可从「临时窗口」手选浏览器。只使用本次新开的临时窗口，不复用日常浏览器里的会话。默认直连。
+2. 在夸克官网点「手机登录」。窗口较窄时，程序会重新排列外层内容，避免手机登录框跟着整页缩小或右侧被裁切。仍显示不全时可关闭登录窗口，勾选「加宽手机登录区」重开。本人在官网完成验证，或使用夸克 App 扫码。
+3. 出现「验证失败」时先看下载器底部有没有网络或 HTTP 错误。出现 429 请稍后再试，避免反复发送。若官网已经提示发送成功但未收到，请检查短信拦截或联系夸克。程序无法确认短信送达。反馈只需要浏览器、失败步骤和提示文字，请勿发送账号、验证码或完整截图。
+
+下载、续传和本地构建见下方「独立版使用说明」。Beta 5 扩展版仍可单独使用。不要将两个版本解压到同一目录。
+
 ## Beta 5 · 常用 Chrome 登录版
 
 [下载 Windows x64 测试包](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.5)。这个版本使用 Chrome 扩展和本机通信，不包含 Playwright。安装包未签名。扩展只需在你登录夸克的那份 Chrome 个人资料中加载一次。
@@ -31,7 +41,7 @@ uv pip sync --python .venv/Scripts/python.exe --only-binary :all: --require-hash
 .venv/Scripts/python.exe build_windows.py v0.1.0-beta.5 --chrome
 ```
 
-## 以下仅适用于旧版 Beta 4
+## 独立版使用说明（Beta 6 和 Beta 4）
 
 [Beta 4 发布页](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.4) 提供独立临时登录版。与 Chrome 版分开保存。
 
@@ -41,14 +51,14 @@ uv pip sync --python .venv/Scripts/python.exe --only-binary :all: --require-hash
 4. 对他人分享的授权文件，先进入目标网盘目录，点「转存分享」，粘贴链接和提取码。支持 `?pwd=1234` 或「提取码 1234」。确认后会转存全部项目，占用网盘容量。完成后再选文件下载。自己的文件可直接选取。
 5. 点「退出登录」或关闭下载器即丢弃本地会话。下次使用需要重新登录。
 
-### Beta 4 下载和登录设置
+### 下载和登录设置
 
 - 默认直连，临时登录浏览器、网盘接口和下载使用相同的网络模式。可在登录前选「系统代理」，使用 Windows 手动配置的 HTTP 代理。暂不支持 PAC、认证代理或 SOCKS。直连仍受系统路由、TUN 或 VPN 影响，不指定出口地区。
 - 单文件默认 4 线程，可选 1、2、4、8。至少 1 MiB 的文件先检查字节范围支持。若既无强 ETag 也无有效 MD5，或不支持分段，则回退单连接，从头下载。显示传输模式、节点域名、最近约 4 秒的实时速度、本次平均速度和当前文件剩余时间。线程数是并发上限，无法保证提速。
 - 分段任务点「暂停」后，保持保存路径不变，重新选中同一文件点「下载所选」。重启后也能续传，可以更换线程数。批量下载请只选择未完成的文件，保持各文件所在的本地目录一致。单连接模式和旧版本的临时文件不能续传。
 - Beta 4 登录窗口默认最大化，保留官网原始布局和系统缩放。仅在显示不全时，关闭临时登录窗口并勾选「加宽手机登录区」重新登录，可使用 Beta 3 的加宽布局。滑块验证由官网处理。若拖动后提示验证失败，请避免连续请求短信，可改用同一窗口的官网扫码登录。不要把验证码、Cookie 或二维码发给他人。
 
-### Beta 4 限制与恢复
+### 限制与恢复
 
 - 下载使用当前账号。遇到 23018 时，按上游逻辑，用桌面客户端的 User-Agent 重试一次下载地址请求。若仍被拒绝，请使用官方客户端。不能保证速度、文件大小上限或接口长期可用。下载地址仅接受 HTTPS 的 quark.cn 及子域，其他 CDN 会被拒绝。
 - 顺序下载，保留子目录。遇到同名文件、非法路径、网络重试后仍失败或校验不符时，批次会停止，保留之前完成的文件。换空目录或只选择未完成的项目重试。停止操作会等待当前网络请求结束。强制结束进程可能留下随机名的 `.part` 文件。
@@ -56,7 +66,7 @@ uv pip sync --python .venv/Scripts/python.exe --only-binary :all: --require-hash
 - 不读取旧版 Cookie 文件。程序不会清除旧版本留在别处的凭证或浏览器配置。详见 [安全说明](SECURITY.md)。
 - 上游命令行入口 `python quark.py` 仍保留转存、生成分享、切换目录等操作。批量输入请自行创建本地 `url.txt`，每行一条链接。命令行会读写本地配置及分享记录。日常下载推荐桌面入口。
 
-### Beta 4 源码与复核
+### 独立版源码与复核
 
 基线为上游 main 的 `0ecfbb0152da0d3364bbee32cbf30a1b0ab31b4a`。保留上游提交历史和许可证。登录在 `quark_login.py`，接口在 `quark.py`，下载与落盘在 `download.py`，窗口在 `desktop.py`。本项目不会自动更新。
 
@@ -72,9 +82,9 @@ uv pip sync --python .venv/Scripts/python.exe --index-url https://pypi.org/simpl
 本地构建使用新版本号，例如以下命令。脚本先做离线测试，再打包、执行联网自检并生成 ZIP 和 SHA-256 文件。不会推送仓库或发布 Release。
 
 ```powershell
-.venv/Scripts/python.exe build_windows.py v0.1.0-beta.4
+.venv/Scripts/python.exe build_windows.py v0.1.0-beta.6
 ```
 
-`desktop.py --check` 和 `QuarkPanTool.exe --check` 会创建隐藏窗口，在独立的无头浏览器里检查夸克登录页，并用下载模块取回官网公开图标到临时目录。返回 0 表示检查通过。这不验证登录后下载。普通启动不会自动联网登录，`--login` 可以直接打开登录页。
+`desktop.py --check` 和 `QuarkPanTool.exe --check` 会创建隐藏窗口，在独立的无头浏览器里检查夸克登录页，并用下载模块取回官网公开图标到临时目录。Beta 6 还会切换到「手机登录」，检查手机号框、验证码框、获取按钮和外框尺寸。自检不填手机号、不发送短信、不操作滑块，也不验证登录后下载。返回 0 表示检查通过。普通启动不会自动联网登录，`--login` 可以直接打开登录页。
 
 维护时通过 `git fetch upstream main` 检查上游变化，在本地分支审查。修改依赖后重新生成带哈希的 Windows 锁文件，再做离线测试、联网自检和授权小文件实测。发布时只上传新版本 ZIP 和校验文件，保留旧版便于回退。不要提交本地数据或浏览器配置。

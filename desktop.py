@@ -21,7 +21,7 @@ INK, MUTED, TEAL, LINE, WHITE = '#142d38', '#506574', '#006d68', '#d7e0e5', '#ff
 PANEL, LIGHT, ERROR = '#f4f8fa', '#e2f5f1', '#a6261e'
 FONT = 'Microsoft YaHei UI'
 ROOT = [('0', '我的网盘')]
-TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 4'
+TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 6'
 
 
 def size_text(size):
@@ -161,10 +161,17 @@ class App:
             self.label(intro, '在夸克官网扫码，或选择「手机登录」完成验证。', 11, color=MUTED).pack()
             self.login = self.button(intro, '登录夸克网盘', self.sign_in, primary=True)
             self.login.pack(pady=px(14), ipadx=px(20), ipady=px(3))
+            settings = tk.Frame(intro, bg=PANEL)
+            settings.pack(pady=(0, px(8)))
+            self.label(settings, '临时窗口', 10, color=MUTED).pack(side='left')
+            self.login_browser = ttk.Combobox(settings, values=['自动（优先 Chrome）', 'Edge', 'Chrome'],
+                                              state='readonly', width=20, font=(FONT, 10))
+            self.login_browser.current(0)
+            self.login_browser.pack(side='left', padx=px(10))
             self.wide_toggle = tk.Checkbutton(
-                intro, text='加宽手机登录区（仅在显示不全时勾选）', variable=self.wide_login,
+                settings, text='加宽手机登录区', variable=self.wide_login,
                 font=(FONT, 10), bg=PANEL, activebackground=PANEL, fg=INK, cursor='hand2')
-            self.wide_toggle.pack(pady=(0, px(5)))
+            self.wide_toggle.pack(side='left')
             self.label(intro, '登录仅本次有效。手机号和验证码只在官网输入。', 9, color=MUTED).pack()
         else:
             self.label(intro, '已连接当前 Chrome。登录过夸克可直接读取网盘。', 11, color=MUTED).pack()
@@ -273,6 +280,7 @@ class App:
         self.route.configure(state='disabled' if logged or self.busy or self.bridge is not None else 'readonly')
         if self.home is None:
             self.wide_toggle.configure(state='disabled' if logged or self.busy else 'normal')
+            self.login_browser.configure(state='disabled' if logged or self.busy else 'readonly')
         else:
             self.home.configure(state='disabled' if self.busy else 'normal')
         self.workers.configure(state='disabled' if self.busy else 'readonly')
@@ -353,6 +361,9 @@ class App:
             self.stats.configure(text=self.meter.read(self.done, self.total, now))
         while not self.events.empty():
             event, result = self.events.get()
+            if event == 'login_issue':
+                self.status(result, True)
+                continue
             if event == 'mode':
                 label, host = result
                 self.node.configure(text=label + '   ' + clipped(host, 26))
@@ -393,12 +404,15 @@ class App:
     def sign_in(self):
         use_proxy = self.route.current() == 1
         wide = self.wide_login.get()
+        channel = (None, 'msedge', 'chrome')[self.login_browser.current()] if self.bridge is None else None
         async def login():
             if self.bridge is not None:
                 client = QuarkPanFileManager(bridge=self.bridge)
                 return client, await client.list_folder(cancelled=self.cancelled.is_set)
             proxy = system_proxy() if use_proxy else None
-            cookies = await QuarkLogin(proxy=proxy, wide_login=wide).login_async(self.cancelled.is_set)
+            browser = QuarkLogin(proxy=proxy, wide_login=wide, channel=channel,
+                                 report=lambda msg: self.events.put(('login_issue', msg)))
+            cookies = await browser.login_async(self.cancelled.is_set)
             client = QuarkPanFileManager(cookies=cookies, proxy=proxy)
             return client, await client.list_folder(cancelled=self.cancelled.is_set)
         def success(result):
@@ -524,6 +538,24 @@ def main():
     root.mainloop()
 
 
+async def check_phone_panel(page):
+    """Open only the public phone tab. Never type or request a message."""
+    await page.get_by_text('手机登录', exact=True).first.click(timeout=15000)
+    frame = page.locator('iframe.mobile-container')
+    form = page.frame_locator('iframe.mobile-container')
+    for control in (form.get_by_placeholder('手机号', exact=True),
+                    form.get_by_placeholder('短信验证码', exact=True),
+                    form.get_by_text('获取短信验证码', exact=True).first):
+        await control.wait_for(timeout=15000)
+    fits = await frame.evaluate("""el => {
+        const r = el.getBoundingClientRect();
+        return Math.abs(r.width - el.offsetWidth) < 1 && r.left >= 0 && r.right <= innerWidth
+            && r.top >= 0 && r.bottom <= innerHeight;
+    }""")
+    if not fits:
+        raise QuarkError('手机登录区被缩放或裁切。')
+
+
 async def check_network():
     """Opt-in packaging check using public resources, with no account or login."""
     import tempfile
@@ -531,12 +563,14 @@ async def check_network():
     from download import stream_file
     from quark_login import HOME
     async with async_playwright() as pw:
-        browser = await QuarkLogin(headless=True).open_browser(pw)
+        login = QuarkLogin(headless=True)
+        browser = await login.open_browser(pw)
         try:
-            context = await browser.new_context(accept_downloads=False)
+            context = await browser.new_context(accept_downloads=False, viewport={'width': 1024, 'height': 640})
             page = await context.new_page()
-            await page.goto(HOME, wait_until='domcontentloaded', timeout=30000)
+            await login.load_home(page)
             await page.get_by_text('扫码登录', exact=False).first.wait_for(timeout=15000)
+            await check_phone_panel(page)
         finally:
             await browser.close()
     with tempfile.TemporaryDirectory() as temp:

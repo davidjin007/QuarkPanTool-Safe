@@ -84,6 +84,35 @@ class DesktopTests(unittest.TestCase):
         self.app.wide_toggle.invoke()
         self.assertTrue(self.app.wide_login.get())
 
+    def test_select_login_browser_without_changing_download_route(self):
+        app = self.app
+        self.assertEqual(app.login_browser.current(), 0)
+        app.login_browser.current(1)
+        with patch('desktop.QuarkLogin') as login, patch('desktop.QuarkPanFileManager') as manager:
+            login.return_value.login_async = AsyncMock(return_value='demo=fake')
+            manager.return_value.list_folder = AsyncMock(return_value=[])
+            app.login.invoke()
+            self.assertTrue(app.login_browser.instate(['disabled']))
+            self.wait_idle()
+            self.assertEqual(login.call_args.kwargs['channel'], 'msedge')
+            self.assertIsNone(login.call_args.kwargs['proxy'])
+            self.assertIsNone(manager.call_args.kwargs['proxy'])
+            app.account.invoke()
+            self.assertTrue(app.login_browser.instate(['readonly']))
+
+    def test_phone_network_warning_does_not_end_login(self):
+        app = self.app
+        app.busy = True
+        app.events.put(('login_issue', '登录请求过于频繁，请稍后再试。'))
+        self.root.update()
+        self.root.after_cancel(app.poll_id)
+        try:
+            app.poll()
+            self.assertTrue(app.busy)
+            self.assertIn('过于频繁', app.notice['text'])
+        finally:
+            app.busy = False
+
     def test_declined_share_never_submitted(self):
         self.app.client = AsyncMock()
         with patch('desktop.messagebox.askyesno', return_value=False):
