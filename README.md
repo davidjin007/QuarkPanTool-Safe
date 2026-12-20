@@ -2,9 +2,11 @@
 
 这是 [ihmily/QuarkPanTool](https://github.com/ihmily/QuarkPanTool/tree/0ecfbb0152da0d3364bbee32cbf30a1b0ab31b4a) 的非官方改造版，沿用 [Apache 2.0](LICENSE)。本版新增中文桌面窗口，重写了登录和下载流程。仓库名中的 Safe 表示改造目标，不代表独立安全认证。
 
-## Beta 6 · 独立登录版
+## Beta 7 · 独立登录版
 
-[下载 Windows x64 测试包](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.6)。沿用 Beta 4 的独立窗口。完整解压到新目录，保留同级 `_internal`，双击 `QuarkPanTool.exe`。无需扩展、登记本机程序或管理员权限。测试包未签名，请核对 SHA-256。
+[下载 Windows x64 测试包](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.7)。沿用 Beta 4 的独立窗口。完整解压到新目录，保留同级 `_internal`，双击 `QuarkPanTool.exe`。无需扩展、登记本机程序或管理员权限。测试包未签名，请核对 SHA-256。
+
+Beta 7 保留系统显示比例，勾选「加宽手机登录区」也不会强制切换到 100%。加宽时登录框随可用空间调整，整页刷新后自动恢复所选布局。若只刷新了验证组件，外层布局保持不变。本版只调整外层页面，无法保证官网验证成功或短信送达。需要回退时可单独解压 [Beta 6](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.6)。
 
 1. 点「登录夸克网盘」。默认先尝试启动 Chrome，无法启动再试 Edge。也可从「临时窗口」手选浏览器。只使用本次新开的临时窗口，不复用日常浏览器里的会话。默认直连。
 2. 在夸克官网点「手机登录」。窗口较窄时，程序会重新排列外层内容，避免手机登录框跟着整页缩小或右侧被裁切。仍显示不全时可关闭登录窗口，勾选「加宽手机登录区」重开。本人在官网完成验证，或使用夸克 App 扫码。
@@ -12,7 +14,7 @@
 
 下载、续传和本地构建见下方「独立版使用说明」。Beta 5 扩展版仍可单独使用。不要将两个版本解压到同一目录。
 
-### Beta 6 下载速度与分段
+### Beta 6 和 Beta 7 下载速度与分段
 
 - 原来每个分段下载任务固定分 8 段。当各连接速度不一致，快线程可能提前用完可领取的任务。新版对新任务按文件大小分段，低于 128 MiB 分 8 段，128 MiB 到不足 256 MiB 分 16 段，达到 256 MiB 分 32 段。线程上限不变。旧版断点继续按 8 段恢复，测试新策略请用新的空目录从头下载。
 - 「2/4 线程」表示设置上限为 4，目前最多有 2 段能同时下载，包含可能正在等待网络的线程。「4/4」不保证每条连接都在传数据。分段数量增加会多发一些范围请求，不能保证提速。进度靠近末尾时并行任务仍会减少。
@@ -47,7 +49,7 @@ uv pip sync --python .venv/Scripts/python.exe --only-binary :all: --require-hash
 .venv/Scripts/python.exe build_windows.py v0.1.0-beta.5 --chrome
 ```
 
-## 独立版使用说明（Beta 6 和 Beta 4）
+## 独立版使用说明（Beta 7、Beta 6 和 Beta 4）
 
 [Beta 4 发布页](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.4) 提供独立临时登录版。与 Chrome 版分开保存。
 
@@ -88,9 +90,9 @@ uv pip sync --python .venv/Scripts/python.exe --index-url https://pypi.org/simpl
 本地构建使用新版本号，例如以下命令。脚本先做离线测试，再打包、执行联网自检并生成 ZIP 和 SHA-256 文件。不会推送仓库或发布 Release。
 
 ```powershell
-.venv/Scripts/python.exe build_windows.py v0.1.0-beta.6
+.venv/Scripts/python.exe build_windows.py v0.1.0-beta.7
 ```
 
-`desktop.py --check` 和 `QuarkPanTool.exe --check` 会创建隐藏窗口，在独立的无头浏览器里检查夸克登录页，并用下载模块取回官网公开图标到临时目录。Beta 6 还会切换到「手机登录」，检查手机号框、验证码框、获取按钮和外框尺寸。自检不填手机号、不发送短信、不操作滑块，也不验证登录后下载。返回 0 表示检查通过。普通启动不会自动联网登录，`--login` 可以直接打开登录页。
+`desktop.py --check` 和 `QuarkPanTool.exe --check` 会创建隐藏窗口，在独立的无头浏览器里检查夸克登录页，并用下载模块取回官网公开图标到临时目录。Beta 6 起还会切换到「手机登录」，检查手机号框、验证码框、获取按钮和外框尺寸。自检不填手机号、不发送短信、不操作滑块，也不验证登录后下载。返回 0 表示检查通过。普通启动不会自动联网登录，`--login` 可以直接打开登录页。
 
 维护时通过 `git fetch upstream main` 检查上游变化，在本地分支审查。修改依赖后重新生成带哈希的 Windows 锁文件，再做离线测试、联网自检和授权小文件实测。发布时只上传新版本 ZIP 和校验文件，保留旧版便于回退。不要提交本地数据或浏览器配置。

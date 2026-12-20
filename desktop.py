@@ -21,7 +21,7 @@ INK, MUTED, TEAL, LINE, WHITE = '#142d38', '#506574', '#006d68', '#d7e0e5', '#ff
 PANEL, LIGHT, ERROR = '#f4f8fa', '#e2f5f1', '#a6261e'
 FONT = 'Microsoft YaHei UI'
 ROOT = [('0', '我的网盘')]
-TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 6'
+TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 7'
 
 
 def size_text(size):

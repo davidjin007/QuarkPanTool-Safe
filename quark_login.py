@@ -31,19 +31,19 @@ FIT_PHONE = """
 
 PHONE_LAYOUT = """
 div[class*="LoginComponent--modal--"]:has(iframe.mobile-container) {
-  width: 530px !important; height: auto !important; min-height: 600px !important;
+  --phone-height: clamp(275px, 100vh - 170px, 410px);
+  width: clamp(346px, 100vw - 32px, 530px) !important;
+  height: auto !important; min-height: calc(var(--phone-height) + 195px) !important;
   margin-left: -130px !important; background-color: white !important;
 }
-div[class*="modal-content"]:has(iframe.mobile-container) {
-  width: 100% !important; height: 410px !important;
+div[class*="LoginComponent--modal-content--"]:has(iframe.mobile-container) {
+  width: 100% !important; height: var(--phone-height) !important;
+  padding-inline: 0 !important;
 }
 iframe.mobile-container[src^="https://uop.quark.cn/"] {
-  width: 460px !important; height: 410px !important;
-}
-@media (max-width: 980px) {
-  div[class*="LoginComponent--modal--"]:has(iframe.mobile-container) {
-    left: calc(62.5vw - 920px); z-index: 5;
-  }
+  display: block !important; margin-inline: auto !important;
+  width: clamp(330px, 100vw - 48px, 460px) !important;
+  height: var(--phone-height, 410px) !important;
 }
 """
 
@@ -116,7 +116,6 @@ class QuarkLogin:
                     channel=channel, headless=self.headless, slow_mo=self.slow_mo,
                     chromium_sandbox=True, timeout=15000,
                     proxy=proxy, args=['--start-maximized']
-                    + (['--force-device-scale-factor=1'] if self.wide_login else [])
                     + ([] if proxy else ['--no-proxy-server']),
                 )
             except BrowserError:
@@ -148,13 +147,21 @@ class QuarkLogin:
         self.last_issue = None
         if self.report:
             self.watch_login(page)
-        await page.goto(HOME, wait_until='domcontentloaded', timeout=30000)
-        if page.url.startswith(HOME):
+
+        async def fit_login():
+            # Only style the top-level Quark page, never the embedded sign-in document.
+            if not page.url.startswith(HOME):
+                return
             try:
                 await page.add_style_tag(content=(PHONE_LAYOUT if self.wide_login else '') + FIT_PHONE)
             except BrowserError:
-                if self.report:
+                if self.report and not page.is_closed():
                     self.report('无法调整登录区，请最大化浏览器或改用扫码。')
+
+        await page.goto(HOME, wait_until='domcontentloaded', timeout=30000)
+        # Reload replaces the entire document and discards the previous stylesheet.
+        page.on('domcontentloaded', fit_login)
+        await fit_login()
 
     async def login_async(self, cancelled=lambda: False):
         from playwright.async_api import Error as BrowserError, async_playwright

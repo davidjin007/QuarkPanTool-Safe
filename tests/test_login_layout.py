@@ -70,7 +70,7 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
                         ('https://uop.quark.cn.example.com/', 'xhr', 403)]:
             self.assertIsNone(login_issue(*ignored))
 
-    async def measure(self, *, narrow=False, **options):
+    async def measure(self, *, narrow=False, reload_page=False, compact=False, **options):
         observed = {}
         launch = BrowserType.launch
         context = Browser.new_context
@@ -83,6 +83,9 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
         async def instrument(browser, **kwargs):
             if narrow:
                 kwargs.update(no_viewport=False, viewport={'width': 800, 'height': 520})
+            if compact:
+                kwargs.update(no_viewport=False, viewport={'width': 420, 'height': 480},
+                              device_scale_factor=1.5)
             ctx = await context(browser, **kwargs)
             async def respond(route):
                 if route.request.is_navigation_request() and route.request.url == 'https://pan.quark.cn/':
@@ -93,18 +96,31 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
                         '<div class="HomeLayout--flex-wrap--test" style="transform-origin:0 0;'
                         'transform:scale(.8);min-width:960px"><div class="first-screen">'
                         '<div class="left"></div><div class="right">'
-                        '<div class="LoginComponent--modal--sample">'
+                        '<div class="LoginComponent--modal--sample" style="overflow:hidden">'
+                        '<div style="height:150px"></div>'
+                        '<div class="LoginComponent--modal-content--test">'
                         '<iframe class="mobile-container" width="330" height="275" '
-                        'src="https://uop.quark.cn/mock"></iframe></div></div></div></div>'))
+                        'src="https://uop.quark.cn/mock"></iframe></div></div></div></div></div>'))
                 else:
-                    await route.fulfill(content_type='text/html', body='offline')
+                    await route.fulfill(content_type='text/html', body=(
+                        '<!DOCTYPE html><style>body{margin:0}aside{position:fixed;inset:0;'
+                        'margin:auto;width:360px;height:120px}</style><aside>Offline dialog</aside>'))
             await ctx.route('**/*', respond)
             return ctx
 
         async def record_layout(browser):
-            frame = browser.contexts[0].pages[0].locator('iframe')
+            page = browser.contexts[0].pages[0]
+            if reload_page:
+                await page.reload()
+            frame = page.locator('iframe')
             observed['width'] = await frame.evaluate('el => el.clientWidth')
             observed['box'] = await frame.bounding_box()
+            if compact:
+                dialog = page.frame_locator('iframe').locator('aside')
+                observed['visible'] = await dialog.evaluate("""el => {
+                    const r = el.getBoundingClientRect();
+                    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+                }""")
             return await close(browser)
 
         close = Browser.close
@@ -137,3 +153,21 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
     async def test_opt_in_preserves_wide_layout(self):
         result = await self.measure(wide_login=True)
         self.assertEqual(result['width'], 460)
+
+    async def test_wide_does_not_override_system_dpi(self):
+        result = await self.measure(wide_login=True)
+        self.assertFalse(any(arg.startswith('--force-device-scale-factor') for arg in result['args']))
+
+    async def test_reloading_home_keeps_width_and_native_scale(self):
+        for wide, width in ((True, 460), (False, 330)):
+            with self.subTest(wide=wide):
+                result = await self.measure(narrow=True, wide_login=wide, reload_page=True)
+                self.assertEqual(result['box']['width'], width)
+
+    async def test_compact_wide_frame_and_inner_dialog_fit(self):
+        result = await self.measure(compact=True, wide_login=True)
+        box = result['box']
+        self.assertGreaterEqual(box['x'], 0)
+        self.assertLessEqual(box['x'] + box['width'], 420)
+        self.assertLessEqual(box['y'] + box['height'], 480)
+        self.assertTrue(result['visible'])
