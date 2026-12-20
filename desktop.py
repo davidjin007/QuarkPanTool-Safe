@@ -87,7 +87,7 @@ class App:
         self.recovered = []
         self.title = TITLE if bridge is None else 'QuarkPanTool   ·   Chrome 版   ·   Beta 5'
         if self.lite:
-            self.title = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 8.1 Lite'
+            self.title = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 8.2 Lite'
         self.root = root
         self.client, self.busy, self.closing = None, False, False
         self.trail, self.rows = ROOT, []
@@ -395,9 +395,9 @@ class App:
             self.controls()
             if self.recovered:
                 sample = '\n'.join(clipped(name, 64) for name in self.recovered[:5])
-                messagebox.showwarning('视频已按原名保留，MD5 不符',
-                    f'共 {len(self.recovered)} 个 MP4 的 MD5 与网盘记录不一致。'
-                    '视频可能有损坏，请核对播放情况。\n\n' + sample, parent=self.root)
+                messagebox.showwarning('已按原名保留，MD5 不符',
+                    f'共 {len(self.recovered)} 个文件与网盘记录的 MD5 不一致。'
+                    '本地复核一致，但内容仍可能有误。核实前请勿运行程序或脚本。\n\n' + sample, parent=self.root)
             if event == 'error':
                 if self.cancelled.is_set() and self.stop['text'] == '暂停':
                     self.status('已暂停。保持原保存位置，再点「下载所选」可续传。')
@@ -502,6 +502,7 @@ class App:
         self.client.mode = lambda label, host: self.events.put(('mode', (label, host)))
         self.client.activity = lambda label, host: self.events.put(('activity', (label, host)))
         self.client.recovered = (lambda name: self.events.put(('recovered', name))) if self.lite else None
+        self.client.keep_original = self.lite
         last = 0
         def progress(idx, name, done, total):
             nonlocal last
@@ -514,8 +515,8 @@ class App:
             self.progress['value'] = 100
             if self.recovered:
                 self.node.configure(text='已按原名保留')
-                self.stats.configure(text=f'已保存 {count} 个文件，其中 {len(self.recovered)} 个 MP4 的 MD5 不符')
-                self.notice.configure(text='视频可能有损坏，请核对播放情况。', fg=ERROR)
+                self.stats.configure(text=f'已保存 {count} 个文件，其中 {len(self.recovered)} 个文件的 MD5 不符')
+                self.notice.configure(text='内容可能有误，核实前请勿运行程序或脚本。', fg=ERROR)
                 self.root.title(f'{self.title}   ·   已保存，有校验警告')
                 return
             self.stats.configure(text='传输完成')

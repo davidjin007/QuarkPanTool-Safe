@@ -31,11 +31,51 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.url = 'https://dl.quark.cn/demo'
         self.saved = []
 
-    async def single(self, data, *, expected=None):
+    async def single(self, data, *, expected=None, keep_original=False):
         async with httpx.AsyncClient(transport=httpx.MockTransport(
                 lambda req: httpx.Response(200, content=data))) as client:
             await stream_file(client, self.url, self.target, {}, expected or len(data),
-                              '0'*32, lambda *_: None, lambda: False, recovered=self.saved.append)
+                              '0'*32, lambda *_: None, lambda: False, recovered=self.saved.append,
+                              keep_original=keep_original)
+
+    async def test_keep_original_is_independent_of_extension_and_format(self):
+        for name in ('剧集.S03E11.1080p.H.264.mkv', '字幕.ass', 'archive.tar.gz',
+                     'file.Unknown', '无后缀', 'movie.MP4', 'sample.exe'):
+            self.target = self.folder / name
+            await self.single(b'synthetic bytes', keep_original=True)
+            self.assertEqual(self.target.read_bytes(), b'synthetic bytes')
+            self.assertEqual(self.saved[-1], name)
+            if os.name == 'nt':
+                self.assertIn('ZoneId=3', Path(str(self.target)+':Zone.Identifier').read_text())
+
+    async def test_keep_original_rejects_incomplete_or_existing_file(self):
+        with self.assertRaises(QuarkError):
+            await self.single(b'short', expected=99, keep_original=True)
+        self.assertFalse(self.target.exists())
+        self.target.write_bytes(b'original')
+        with self.assertRaises(FileExistsError):
+            await self.single(b'new', keep_original=True)
+        self.assertEqual(self.target.read_bytes(), b'original')
+        self.assertFalse(self.saved)
+
+    async def test_keep_original_requires_warning_callback(self):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, content=b'data'))) as client:
+            with self.assertRaisesRegex(QuarkError, 'MD5'):
+                await stream_file(client, self.url, self.target, {}, 4,
+                                  '0'*32, lambda *_: None, lambda: False, keep_original=True)
+        self.assertFalse(self.target.exists())
+
+    async def test_single_disk_damage_still_blocks_original_name(self):
+        import download
+        original = download.can_retain
+        def damage(temp, *args):
+            temp.write_bytes(b'changed')
+            return original(temp, *args)
+        with patch('download.can_retain', side_effect=damage), self.assertRaisesRegex(QuarkError, '本地文件'):
+            await self.single(b'example', keep_original=True)
+        self.assertFalse(self.saved)
+        self.assertEqual(list(self.folder.iterdir()), [])
 
     async def test_mismatched_mp4_keeps_original_name_and_warns(self):
         try:

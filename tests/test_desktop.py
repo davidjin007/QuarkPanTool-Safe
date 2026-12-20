@@ -151,12 +151,13 @@ class DesktopTests(unittest.TestCase):
         app.dest = dest
         app.client = QuarkPanFileManager(cookies='demo=fake')
         video = dict(row('a','episode.mp4'), size=len(movie()), md5='0'*32)
-        doc = row('b','notes.txt')
-        app.display(ROOT, [video, doc])
-        app.tree.selection_set('0','1')
+        doc = dict(row('b','episode.mkv'), md5='0'*32)
+        other = row('c', 'notes.txt')
+        app.display(ROOT, [video, doc, other])
+        app.tree.selection_set('0','1','2')
         def handler(req):
             if req.method == 'POST':
-                item = video if b'"a"' in req.content else doc
+                item = video if b'"a"' in req.content else doc if b'"b"' in req.content else other
                 return success([dict(item, download_url=URL+item['fid'])])
             return httpx.Response(200, content=movie() if str(req.url).endswith('a') else b'123')
         with patch('desktop.messagebox.showwarning') as warning, \
@@ -164,9 +165,13 @@ class DesktopTests(unittest.TestCase):
             app.download()
             self.wait_idle()
             self.assertEqual((app.dest/'episode.mp4').read_bytes(), movie())
+            self.assertEqual((app.dest/'episode.mkv').read_bytes(), b'123')
             self.assertEqual((app.dest/'notes.txt').read_bytes(), b'123')
             self.assertIn('MD5', app.stats['text'])
             self.assertIn('episode.mp4', warning.call_args.args[1])
+            self.assertIn('episode.mkv', warning.call_args.args[1])
+            self.assertNotIn('MP4', warning.call_args.args[1])
+            self.assertNotIn('传输完成', app.stats['text'])
 
     def test_declined_share_never_submitted(self):
         self.app.client = AsyncMock()

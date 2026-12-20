@@ -12,8 +12,7 @@ from pathlib import Path
 import httpx
 
 from quark_login import QuarkError
-from media import is_video
-from download import check_cancel, download_url, publish, mark_internet
+from download import can_retain, check_cancel, download_url, publish, mark_internet, reject_error_page
 
 MIN_SIZE = 1024 * 1024
 LEGACY_LANES = 8
@@ -72,7 +71,7 @@ def exclusive(path):
 
 
 def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, cancelled, mode,
-           bridge=None, activity=None, recovered=None):
+           bridge=None, activity=None, recovered=None, *, keep_original=False):
     if size < MIN_SIZE:
         return False
     if workers not in (1, 2, 4, 8):
@@ -87,6 +86,8 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
             if probe.status_code in (200, 400, 403, 405, 416, 501):
                 return False
             validate(probe, 0, 0, size, None)
+            if keep_original:
+                reject_error_page(probe, target)
             etag = probe.headers.get('etag', '')
             if not re.fullmatch(r'"[!#-~]+"', etag):
                 etag = None
@@ -116,7 +117,8 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
                         (not path.is_file() or path.stat().st_nlink != 1)):
                     raise QuarkError('续传文件路径异常，请换用空目录。')
             received = transfer(client, url, headers, part, state, size, etag, workers,
-                                report, cancelled, mode, host, lanes, activity)
+                                report, cancelled, mode, host, lanes, activity,
+                                page_guard=target if keep_original else None)
             check_cancel(cancelled)
             if part.stat().st_size != size:
                 raise QuarkError('文件长度异常，未发布文件。')
@@ -144,7 +146,7 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
                                 length -= len(data)
                             if length or local.digest() != expected:
                                 raise QuarkError('本地分段与接收数据不符。保留断点，重试时仅补下异常分段。')
-                    if recovered is None or target.suffix.lower() != '.mp4' or not is_video(part, size):
+                    if not can_retain(part, target, size, recovered, keep_original):
                         state.unlink(missing_ok=True)
                         raise QuarkError('本地分段复核一致，但完整文件 MD5 与网盘记录不符。'
                                          '已保留 .part，未生成最终文件。请刷新核对，重试将从头下载。')
@@ -161,7 +163,7 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
 
 
 def transfer(client, url, headers, part, state, size, etag, workers,
-             report, cancelled, mode, host, lanes, activity):
+             report, cancelled, mode, host, lanes, activity, *, page_guard=None):
     bounds = [(size * i // lanes, size * (i+1) // lanes) for i in range(lanes)]
     offsets = [0] * lanes
     hashes = [hashlib.sha256() for _ in bounds]
@@ -219,6 +221,8 @@ def transfer(client, url, headers, part, state, size, etag, workers,
         pos = start + offsets[i]
         with request(client, url, headers, pos, stop-1, etag) as response:
             validate(response, pos, stop-1, size, etag)
+            if page_guard is not None:
+                reject_error_page(response, page_guard)
             with part.open('r+b', buffering=0) as out:
                 out.seek(pos)
                 for chunk in response.iter_bytes(16 * 1024):

@@ -153,6 +153,46 @@ class Ranges(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertFalse(list(self.target.parent.glob('*.json')))
 
+    def test_keep_original_eight_workers_mkv_releases_lock_and_checkpoint(self):
+        self.md5 = '0'*32
+        self.target = self.target.with_name('episode.1080p.H.264.mkv')
+        saved = []
+        with patch('segments.lane_count', return_value=32):
+            self.assertTrue(self.run_transfer(workers=8, recovered=saved.append, keep_original=True))
+        self.assertEqual(len(self.requests), 32)
+        self.assertEqual(self.target.read_bytes(), self.data)
+        self.assertEqual(saved, [self.target.name])
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+
+    def test_keep_original_after_pause_only_downloads_remaining_bytes(self):
+        self.md5 = '0'*32
+        saved = []
+        with self.assertRaises(QuarkError):
+            self.run_transfer(pause=True, workers=1, recovered=saved.append, keep_original=True)
+        self.assertFalse(self.target.exists())
+        self.assertFalse(saved)
+        paused = self.progress[-1]
+        self.requests.clear()
+        self.cancel.clear()
+        self.assertTrue(self.run_transfer(workers=8, recovered=saved.append, keep_original=True))
+        self.assertEqual(sum(b-a+1 for a,b in self.requests), len(self.data)-paused)
+        self.assertEqual(saved, [self.target.name])
+        self.assertEqual(self.target.read_bytes(), self.data)
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+
+    def test_keep_original_rejects_web_error_in_range(self):
+        self.md5 = '0'*32
+        def handler(req):
+            response = self.handler(req)
+            if req.headers['range'] != 'bytes=0-0':
+                response.headers['content-type'] = 'text/html'
+            return response
+        saved = []
+        with self.assertRaisesRegex(QuarkError, '网页'):
+            self.run_transfer(handler, recovered=saved.append, keep_original=True)
+        self.assertFalse(self.target.exists())
+        self.assertFalse(saved)
+
     def test_disk_damage_retains_good_ranges_for_retry(self):
         import segments
         original = segments.transfer
@@ -162,7 +202,7 @@ class Ranges(unittest.TestCase):
                 f.write(b'bad')
             return result
         with patch('segments.transfer', side_effect=damage), self.assertRaisesRegex(QuarkError, '本地分段'):
-            self.run_transfer()
+            self.run_transfer(keep_original=True, recovered=lambda _: self.fail('Damaged disk copy'))
         self.assertFalse(self.target.exists())
         self.requests.clear()
         self.assertTrue(self.run_transfer())

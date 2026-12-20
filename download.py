@@ -103,7 +103,22 @@ def publish(temp, target):
         os.link(temp, target)
 
 
-async def stream_file(client, value, target, headers, expected, checksum, report, cancelled, recovered=None):
+def reject_error_page(response, target):
+    kind = response.headers.get('content-type', '').split(';')[0].lower().strip()
+    if (kind in ('text/html', 'application/json', 'application/xml', 'text/xml')
+            and 'attachment' not in response.headers.get('content-disposition', '').lower()
+            and target.suffix.lower() not in ('.htm', '.html', '.json', '.xml')):
+        raise QuarkError('服务器返回了网页或错误信息，已放弃保存。')
+
+
+def can_retain(temp, target, size, recovered, keep_original):
+    # A warning sink is mandatory. Preserve MP4-only behaviour for older callers.
+    return callable(recovered) and (keep_original or (
+        target.suffix.lower() == '.mp4' and is_video(temp, size)))
+
+
+async def stream_file(client, value, target, headers, expected, checksum, report, cancelled,
+                      recovered=None, *, keep_original=False):
     url = download_url(value)
     for _ in range(6):
         check_cancel(cancelled)
@@ -114,11 +129,7 @@ async def stream_file(client, value, target, headers, expected, checksum, report
                 continue
             if response.status_code != 200 or response.headers.get('content-range'):
                 raise QuarkError(f'未收到完整文件（HTTP {response.status_code}），请刷新后重试。')
-            kind = response.headers.get('content-type', '').split(';')[0].lower()
-            if (kind in ('text/html', 'application/json', 'application/xml', 'text/xml')
-                    and 'attachment' not in response.headers.get('content-disposition', '').lower()
-                    and target.suffix.lower() not in ('.htm', '.html', '.json', '.xml')):
-                raise QuarkError('服务器返回了网页或错误信息，已放弃保存。')
+            reject_error_page(response, target)
             if response.headers.get('content-encoding', 'identity').lower() != 'identity':
                 raise QuarkError('下载响应编码异常，已放弃保存。')
             length = response.headers.get('content-length')
@@ -148,7 +159,7 @@ async def stream_file(client, value, target, headers, expected, checksum, report
                     raise QuarkError('文件长度不符，未保存。请刷新后重试。')
                 mismatch = digest is not None and digest.hexdigest() != checksum.lower()
                 if mismatch:
-                    if recovered is None or target.suffix.lower() != '.mp4' or not is_video(temp, expected):
+                    if not can_retain(temp, target, expected, recovered, keep_original):
                         raise QuarkError('下载内容的 MD5 与网盘记录不一致，未保存。请刷新核对文件。')
                     # Confirm the disk copy still matches the received stream.
                     with temp.open('rb') as f:
@@ -173,6 +184,7 @@ async def stream_file(client, value, target, headers, expected, checksum, report
 class DownloadMixin:
     activity = None
     recovered = None
+    keep_original = False
 
     def network(self, **options):
         if self.bridge is not None:
@@ -250,12 +262,12 @@ class DownloadMixin:
         from segments import ranges
         if await asyncio.to_thread(ranges, info['download_url'], self.headers, target, row['fid'], int(size),
                                    checksum, self.workers, self.proxy, report, cancelled, self.mode,
-                                   self.bridge, self.activity, self.recovered):
+                                   self.bridge, self.activity, self.recovered, keep_original=self.keep_original):
             return
         self.mode('单连接', download_url(info['download_url']).host)
         report(0, int(size))
         await stream_file(client, info['download_url'], target, self.headers,
-                          int(size), checksum, report, cancelled, self.recovered)
+                          int(size), checksum, report, cancelled, self.recovered, keep_original=self.keep_original)
 
     async def download_items(self, rows, destination, report, cancelled=lambda: False):
         # Iterate every sibling even when a folder at the same level is empty.
