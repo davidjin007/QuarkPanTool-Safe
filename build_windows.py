@@ -39,7 +39,7 @@ def make_lite(bundle, destination):
     (destination/driver/'use-system-node').touch(exist_ok=False)
 
 
-def build(version, chrome=False, with_lite=False):
+def build(version, chrome=False, with_lite=False, lite_only=False):
     if platform.system() != 'Windows' or platform.machine() != 'AMD64':
         raise SystemExit('Use Windows x64')
     if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[a-z0-9.]+)?', version):
@@ -47,8 +47,8 @@ def build(version, chrome=False, with_lite=False):
     output = DIST / version
     archive = DIST / f'{APP}-{version}-windows-x64.zip'
     checksum = archive.with_suffix('.zip.sha256')
-    paths = [output, archive, checksum]
-    if with_lite:
+    paths = [] if lite_only else [output, archive, checksum]
+    if with_lite or lite_only:
         if chrome:
             raise SystemExit('Lite requires the Playwright build')
         lite = DIST / (version + '-lite')
@@ -67,16 +67,20 @@ def build(version, chrome=False, with_lite=False):
         subprocess.run(['node', '--test', 'tests/extension.test.mjs'], cwd=ROOT, check=True)
     else:
         subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'], cwd=ROOT, check=True)
-    output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as work:
+        staging = Path(work)/'staging' if lite_only else output
+        staging.mkdir(parents=True)
         subprocess.run([
             sys.executable, '-m', 'PyInstaller', '--onedir', '--noupx',
             *(['--console','--hide-console','hide-early','--exclude-module','playwright']
               if chrome else ['--windowed']),
             '--name', APP, '--icon', str(ROOT / 'favicon.ico'),
             '--add-data', f'{ROOT / "favicon.ico"};.', '--specpath', work, '--workpath', work,
-            '--distpath', str(output), str(ROOT / ('chrome_app.py' if chrome else 'desktop.py'))
+            '--distpath', str(staging), str(ROOT / ('chrome_app.py' if chrome else 'desktop.py'))
         ], cwd=ROOT, check=True)
+        if lite_only:
+            make_lite(staging/APP, lite/APP)
+            output, archive = lite, lite_zip
     bundle = output / APP
     include_notices(bundle, 'chrome-windows.lock' if chrome else 'windows.lock')
     if chrome:
@@ -92,7 +96,7 @@ def build(version, chrome=False, with_lite=False):
         if result.stdout != frame({'op':'ready'}) or result.stderr:
             raise RuntimeError('Native messaging startup failed')
     write_zip(output, archive)
-    if with_lite:
+    if with_lite and not lite_only:
         make_lite(bundle, lite/APP)
         subprocess.run([str(lite/APP/(APP+'.exe')), '--check'], cwd=lite, timeout=120, check=True)
         write_zip(lite, lite_zip)
@@ -112,4 +116,5 @@ def write_zip(output, archive):
 
 
 if __name__ == '__main__':
-    build(sys.argv[1], chrome='--chrome' in sys.argv[2:], with_lite='--with-lite' in sys.argv[2:])
+    build(sys.argv[1], chrome='--chrome' in sys.argv[2:], with_lite='--with-lite' in sys.argv[2:],
+          lite_only='--lite-only' in sys.argv[2:])

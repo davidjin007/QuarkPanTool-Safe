@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 
 from quark_login import QuarkError
+from media import is_video
 from download import check_cancel, download_url, publish, mark_internet
 
 MIN_SIZE = 1024 * 1024
@@ -71,7 +72,7 @@ def exclusive(path):
 
 
 def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, cancelled, mode,
-           bridge=None, activity=None):
+           bridge=None, activity=None, recovered=None):
     if size < MIN_SIZE:
         return False
     if workers not in (1, 2, 4, 8):
@@ -119,6 +120,7 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
             check_cancel(cancelled)
             if part.stat().st_size != size:
                 raise QuarkError('文件长度异常，未发布文件。')
+            mismatch = False
             if checksum:
                 mode('正在校验', host)
                 digest = hashlib.md5(usedforsecurity=False)
@@ -142,12 +144,16 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
                                 length -= len(data)
                             if length or local.digest() != expected:
                                 raise QuarkError('本地分段与接收数据不符。保留断点，重试时仅补下异常分段。')
-                    state.unlink(missing_ok=True)
-                    raise QuarkError('本地分段复核一致，但完整文件 MD5 与网盘记录不符。'
-                                     '已保留 .part，未生成最终文件。请刷新核对，重试将从头下载。')
+                    if recovered is None or target.suffix.lower() != '.mp4' or not is_video(part, size):
+                        state.unlink(missing_ok=True)
+                        raise QuarkError('本地分段复核一致，但完整文件 MD5 与网盘记录不符。'
+                                         '已保留 .part，未生成最终文件。请刷新核对，重试将从头下载。')
+                    mismatch = True
             check_cancel(cancelled)
             mark_internet(part)
             publish(part, target)
+            if mismatch:
+                recovered(target.name)
             part.unlink(missing_ok=True)
             state.unlink(missing_ok=True)
         lockfile.unlink(missing_ok=True)

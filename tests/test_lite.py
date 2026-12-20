@@ -51,3 +51,25 @@ class LiteTests(unittest.TestCase):
         build_windows.make_lite(self.full, self.lite)
         with self.assertRaisesRegex(QuarkError, '完整版'):
             desktop.configure_runtime(self.lite/'_internal', self.lite/'empty')
+
+    def test_lite_only_build_produces_no_full_zip_and_checks_lite_exe(self):
+        import shutil
+        from zipfile import ZipFile
+        dest = self.full.parent/'dist'
+        dest.mkdir()
+        checks = []
+        def external(cmd, **kwargs):
+            if 'PyInstaller' in cmd:
+                folder = Path(cmd[cmd.index('--distpath')+1])/'QuarkPanTool'
+                shutil.copytree(self.full, folder)
+                (folder/'QuarkPanTool.exe').write_bytes(b'test')
+            elif '--check' in cmd:
+                checks.append(Path(cmd[0]))
+        with patch.object(build_windows, 'DIST', dest), patch('build_windows.include_notices'), \
+                patch('build_windows.subprocess.run', side_effect=external):
+            build_windows.build('v1.0.0', lite_only=True)
+        self.assertEqual(checks,[dest/'v1.0.0-lite/QuarkPanTool/QuarkPanTool.exe'])
+        self.assertEqual(len(list(dest.glob('*.zip'))), 1)
+        with ZipFile(dest/'QuarkPanTool-v1.0.0-windows-x64-lite.zip') as archive:
+            self.assertIn('QuarkPanTool/_internal/playwright/driver/use-system-node', archive.namelist())
+            self.assertNotIn('QuarkPanTool/_internal/playwright/driver/node.exe', archive.namelist())

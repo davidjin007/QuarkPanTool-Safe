@@ -134,6 +134,40 @@ class DesktopTests(unittest.TestCase):
         self.assertIn('校验未通过', app.stats['text'])
         self.assertIn('MD5', app.notice['text'])
 
+    def test_lite_reports_unverified_video_and_continues_batch(self):
+        import sys
+        from test_media import movie
+        from quark import QuarkPanFileManager
+        dest = self.app.dest
+        self.close_window()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, '_MEIPASS', tmp, create=True):
+            marker = Path(tmp)/'playwright/driver/use-system-node'
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+            self.app = app = App(self.root)
+        app.dest = dest
+        app.client = QuarkPanFileManager(cookies='demo=fake')
+        video = dict(row('a','episode.mp4'), size=len(movie()), md5='0'*32)
+        doc = row('b','notes.txt')
+        app.display(ROOT, [video, doc])
+        app.tree.selection_set('0','1')
+        def handler(req):
+            if req.method == 'POST':
+                item = video if b'"a"' in req.content else doc
+                return success([dict(item, download_url=URL+item['fid'])])
+            return httpx.Response(200, content=movie() if str(req.url).endswith('a') else b'123')
+        with patch('desktop.messagebox.showwarning') as warning, \
+                patch('httpx.AsyncClient',side_effect=lambda **kw:CLIENT(transport=httpx.MockTransport(handler),**kw)):
+            app.download()
+            self.wait_idle()
+            self.assertEqual((app.dest/'episode.mp4').read_bytes(), movie())
+            self.assertEqual((app.dest/'notes.txt').read_bytes(), b'123')
+            self.assertIn('MD5', app.stats['text'])
+            self.assertIn('episode.mp4', warning.call_args.args[1])
+
     def test_declined_share_never_submitted(self):
         self.app.client = AsyncMock()
         with patch('desktop.messagebox.askyesno', return_value=False):

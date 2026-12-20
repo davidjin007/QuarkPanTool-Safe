@@ -9,6 +9,7 @@ from pathlib import Path, PureWindowsPath
 import httpx
 
 from quark_login import API, QuarkError
+from media import is_video
 
 # Retain the upstream QuarkPanTool 0ecfbb0 fallback only for file/download.
 DESKTOP_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -102,7 +103,7 @@ def publish(temp, target):
         os.link(temp, target)
 
 
-async def stream_file(client, value, target, headers, expected, checksum, report, cancelled):
+async def stream_file(client, value, target, headers, expected, checksum, report, cancelled, recovered=None):
     url = download_url(value)
     for _ in range(6):
         check_cancel(cancelled)
@@ -145,10 +146,23 @@ async def stream_file(client, value, target, headers, expected, checksum, report
                 check_cancel(cancelled)
                 if written != expected:
                     raise QuarkError('文件长度不符，未保存。请刷新后重试。')
-                if digest and digest.hexdigest() != checksum.lower():
-                    raise QuarkError('下载内容的 MD5 与网盘记录不一致，未保存。请刷新核对文件。')
+                mismatch = digest is not None and digest.hexdigest() != checksum.lower()
+                if mismatch:
+                    if recovered is None or target.suffix.lower() != '.mp4' or not is_video(temp, expected):
+                        raise QuarkError('下载内容的 MD5 与网盘记录不一致，未保存。请刷新核对文件。')
+                    # Confirm the disk copy still matches the received stream.
+                    with temp.open('rb') as f:
+                        disk = hashlib.md5(usedforsecurity=False)
+                        while data := f.read(1024 * 1024):
+                            check_cancel(cancelled)
+                            disk.update(data)
+                    if disk.digest() != digest.digest():
+                        raise QuarkError('本地文件与接收数据不一致，未保存。')
+                    check_cancel(cancelled)
                 mark_internet(temp)
                 publish(temp, target)
+                if mismatch:
+                    recovered(target.name)
                 return
             finally:
                 if temp is not None:
@@ -158,6 +172,7 @@ async def stream_file(client, value, target, headers, expected, checksum, report
 
 class DownloadMixin:
     activity = None
+    recovered = None
 
     def network(self, **options):
         if self.bridge is not None:
@@ -235,12 +250,12 @@ class DownloadMixin:
         from segments import ranges
         if await asyncio.to_thread(ranges, info['download_url'], self.headers, target, row['fid'], int(size),
                                    checksum, self.workers, self.proxy, report, cancelled, self.mode,
-                                   self.bridge, self.activity):
+                                   self.bridge, self.activity, self.recovered):
             return
         self.mode('单连接', download_url(info['download_url']).host)
         report(0, int(size))
         await stream_file(client, info['download_url'], target, self.headers,
-                          int(size), checksum, report, cancelled)
+                          int(size), checksum, report, cancelled, self.recovered)
 
     async def download_items(self, rows, destination, report, cancelled=lambda: False):
         # Iterate every sibling even when a folder at the same level is empty.

@@ -2,6 +2,14 @@
 
 这是 [ihmily/QuarkPanTool](https://github.com/ihmily/QuarkPanTool/tree/0ecfbb0152da0d3364bbee32cbf30a1b0ab31b4a) 的非官方改造版，沿用 [Apache 2.0](LICENSE)。本版新增中文桌面窗口，重写了登录和下载流程。仓库名中的 Safe 表示改造目标，不代表独立安全认证。
 
+## Beta 8.1 Lite · 按原名保留可识别的 MP4
+
+[下载 Windows x64 轻量测试版](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.8.1)。从 Beta 8 轻量版升级，请将 ZIP 完整解压到新目录，保留同级 `_internal`，双击 `QuarkPanTool.exe`。仍需本机 Node.js 24 x64 和 Chrome 或 Edge，保留 Playwright，无需扩展。测试包未签名，请核对 SHA-256。
+
+仅轻量版桌面窗口支持以下处理。MP4 已收齐、数据与本地复核一致，但整文件 MD5 与网盘记录不同时，程序会检查 MP4 外层结构、媒体数据和视频轨标识。符合条件时按原文件名保存，释放任务锁，继续批量下载，最后显示 MD5 警告。程序不自动播放、不覆盖同名文件。结构检查不能排除花屏、卡顿或内容差异。需要完全一致的副本时，请另用官方渠道核对。
+
+下载中断、大小不符、本地分段损坏、无法识别的 MP4 和其他文件仍按原规则处理。下载前两个接口返回的有效 MD5 相互冲突时仍须先刷新。旧的失败任务不会在启动时自动改名。
+
 ## Beta 8 · 保留 Playwright 的轻量版和完整版
 
 [下载 Windows x64 测试包](https://github.com/davidjin007/QuarkPanTool-Safe/releases/tag/v0.1.0-beta.8)。选一个 ZIP 完整解压到新目录，保留同级 `_internal`，双击 `QuarkPanTool.exe`。两个版本都保留 Playwright 和临时登录窗口，需要已安装的 Chrome 或 Edge。无需扩展、登记本机程序或管理员权限。测试包未签名，请核对对应的 SHA-256。
@@ -102,9 +110,9 @@ uv pip sync --python .venv/Scripts/python.exe --index-url https://pypi.org/simpl
 本地构建使用新版本号，例如以下命令。脚本先做离线测试，再打包、执行联网自检并生成 ZIP 和 SHA-256 文件。不会推送仓库或发布 Release。
 
 ```powershell
-.venv/Scripts/python.exe build_windows.py v0.1.0-beta.8 --with-lite
+.venv/Scripts/python.exe build_windows.py v0.1.0-beta.8.1 --lite-only
 ```
 
-使用 `--with-lite` 时，脚本分别运行两个版本的自检并生成两套 ZIP 和 SHA-256。省略此参数只构建完整版。`desktop.py --check` 和 `QuarkPanTool.exe --check` 会创建隐藏窗口，在独立的无头浏览器里检查夸克登录页，并用下载模块取回官网公开图标到临时目录。Beta 6 起还会切换到「手机登录」，检查手机号框、验证码框、获取按钮和外框尺寸。自检不填手机号、不发送短信、不操作滑块，也不验证登录后下载。返回 0 表示检查通过。普通启动不会自动联网登录，`--login` 可以直接打开登录页。
+使用 `--lite-only` 只构建轻量版。改用 `--with-lite` 同时构建两版，省略选项只构建完整版。`desktop.py --check` 和 `QuarkPanTool.exe --check` 会创建隐藏窗口，在独立的无头浏览器里检查夸克登录页，并用下载模块取回官网公开图标到临时目录。Beta 6 起还会切换到「手机登录」，检查手机号框、验证码框、获取按钮和外框尺寸。自检不填手机号、不发送短信、不操作滑块，也不验证登录后下载。返回 0 表示检查通过。普通启动不会自动联网登录，`--login` 可以直接打开登录页。
 
 维护时通过 `git fetch upstream main` 检查上游变化，在本地分支审查。修改依赖后重新生成带哈希的 Windows 锁文件，再做离线测试、联网自检和授权小文件实测。发布时只上传新版本 ZIP 和校验文件，保留旧版便于回退。不要提交本地数据或浏览器配置。
