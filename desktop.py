@@ -364,10 +364,11 @@ class App:
             if event == 'login_issue':
                 self.status(result, True)
                 continue
-            if event == 'mode':
+            if event in ('mode', 'activity'):
                 label, host = result
                 self.node.configure(text=label + '   ' + clipped(host, 26))
-                self.meter = None
+                if event == 'mode':
+                    self.meter = None
                 continue
             if event == 'progress':
                 idx, name, done, total = result
@@ -483,6 +484,7 @@ class App:
         dest = self.dest
         self.client.workers = int(self.workers.get())
         self.client.mode = lambda label, host: self.events.put(('mode', (label, host)))
+        self.client.activity = lambda label, host: self.events.put(('activity', (label, host)))
         last = 0
         def progress(idx, name, done, total):
             nonlocal last

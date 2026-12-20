@@ -15,7 +15,15 @@ from quark_login import QuarkError
 from download import check_cancel, download_url, publish, mark_internet
 
 MIN_SIZE = 1024 * 1024
-LANES = 8
+LEGACY_LANES = 8
+
+
+def lane_count(size):
+    # Keep enough queued ranges to balance unequal connections. Bound request
+    # overhead and keep even the largest checkpoint below the 4 KiB limit.
+    if size >= 256 * MIN_SIZE:
+        return 32
+    return 16 if size >= 128 * MIN_SIZE else LEGACY_LANES
 
 
 @contextmanager
@@ -62,7 +70,8 @@ def exclusive(path):
         yield
 
 
-def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, cancelled, mode, bridge=None):
+def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, cancelled, mode,
+           bridge=None, activity=None):
     if size < MIN_SIZE:
         return False
     if workers not in (1, 2, 4, 8):
@@ -87,11 +96,18 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
                 raise QuarkError('无法验证服务器分段能力。')
             host = probe.url.host
 
-        key = json.dumps([fid, target.name, size, checksum or etag, LANES])
-        stem = '.qpt-' + hashlib.sha256(key.encode()).hexdigest()[:32]
-        base = target.parent / stem
+        def checkpoint_base(count):
+            key = json.dumps([fid, target.name, size, checksum or etag, count])
+            return target.parent / ('.qpt-' + hashlib.sha256(key.encode()).hexdigest()[:32])
+
+        # Share the old lock across layouts and retain existing Beta 4/5 offsets.
+        lanes = LEGACY_LANES
+        base = checkpoint_base(lanes)
         lockfile = base.with_suffix('.lock')
         with exclusive(lockfile):
+            if not any(os.path.lexists(base.with_suffix(ext)) for ext in ('.part', '.json')):
+                lanes = lane_count(size)
+                base = checkpoint_base(lanes)
             part = base.with_suffix('.part')
             state = base.with_suffix('.json')
             for path in (part, state):
@@ -99,7 +115,7 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
                         (not path.is_file() or path.stat().st_nlink != 1)):
                     raise QuarkError('续传文件路径异常，请换用空目录。')
             transfer(client, url, headers, part, state, size, etag, workers,
-                     report, cancelled, mode, host)
+                     report, cancelled, mode, host, lanes, activity)
             check_cancel(cancelled)
             if checksum:
                 mode('正在校验', host)
@@ -123,9 +139,9 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
 
 
 def transfer(client, url, headers, part, state, size, etag, workers,
-             report, cancelled, mode, host):
-    bounds = [(size * i // LANES, size * (i+1) // LANES) for i in range(LANES)]
-    offsets = [0] * LANES
+             report, cancelled, mode, host, lanes, activity):
+    bounds = [(size * i // lanes, size * (i+1) // lanes) for i in range(lanes)]
+    offsets = [0] * lanes
     hashes = [hashlib.sha256() for _ in bounds]
     if not part.exists():
         part.touch(exist_ok=False)
@@ -134,7 +150,7 @@ def transfer(client, url, headers, part, state, size, etag, workers,
             saved = json.loads(state.read_bytes())
         except (ValueError, RecursionError):
             saved = []
-        if isinstance(saved, list) and len(saved) == LANES:
+        if isinstance(saved, list) and len(saved) == lanes:
             mode('检查续传数据', host)
             with part.open('rb') as f:
                 for i, (start, stop) in enumerate(bounds):
@@ -156,7 +172,8 @@ def transfer(client, url, headers, part, state, size, etag, workers,
                         offsets[i], hashes[i] = item[0], digest
 
     pending = [i for i, (a,b) in enumerate(bounds) if offsets[i] != b-a]
-    mode(f'{min(workers,len(pending))} 线程' + (' · 续传' if sum(offsets) else ''), host)
+    suffix = ' · 续传' if sum(offsets) else ''
+    mode(f'{min(workers,len(pending))}/{workers} 线程' + suffix, host)
     report(sum(offsets), size)
     mutex = threading.Lock()
     failed = threading.Event()
@@ -204,8 +221,11 @@ def transfer(client, url, headers, part, state, size, etag, workers,
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(worker, i) for i in pending]
             try:
-                for job in as_completed(futures):
+                for finished, job in enumerate(as_completed(futures), 1):
                     job.result()
+                    remaining = len(futures) - finished
+                    if activity and 0 < remaining < workers:
+                        activity(f'{remaining}/{workers} 线程' + suffix, host)
             finally:
                 failed.set()
     finally:

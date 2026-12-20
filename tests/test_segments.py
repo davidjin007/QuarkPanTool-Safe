@@ -39,7 +39,7 @@ class Ranges(unittest.TestCase):
                               headers={'Content-Range':f'bytes {start}-{end}/{len(self.data)}',
                                        'ETag': self.tag})
 
-    def run_transfer(self, handler=None, pause=False, workers=4):
+    def run_transfer(self, handler=None, pause=False, workers=4, **options):
         def report(done,total):
             self.progress.append(done)
             if pause and done >= 65536:
@@ -48,7 +48,47 @@ class Ranges(unittest.TestCase):
                 transport=httpx.MockTransport(handler or self.handler), **kw)):
             return ranges('https://dl.quark.cn/data?sign=SECRET', {'cookie':'SECRET'},
                           self.target,'fid',len(self.data),self.md5,workers,None,report,
-                          self.cancel.is_set,lambda *_:None)
+                          self.cancel.is_set,lambda *_:None, **options)
+
+    def test_large_file_queue_has_more_work_without_extra_threads(self):
+        from segments import lane_count
+        self.assertEqual([lane_count(mib * MIN_SIZE) for mib in (1, 127, 128, 255, 256, 8192)],
+                         [8, 8, 16, 16, 32, 32])
+        changes = []
+        with patch('segments.lane_count', return_value=32):
+            self.assertTrue(self.run_transfer(activity=lambda label, host: changes.append(label)))
+        self.assertEqual(len(self.requests), 32)
+        self.assertLessEqual(len(self.threads), 4)
+        self.assertEqual(changes, ['3/4 线程', '2/4 线程', '1/4 线程'])
+        self.assertEqual(self.target.read_bytes(),self.data)
+
+    def test_eight_lane_checkpoint_still_resumes_after_queue_upgrade(self):
+        with self.assertRaises(QuarkError):
+            self.run_transfer(pause=True,workers=1)
+        paused = self.progress[-1]
+        self.cancel.clear()
+        self.requests.clear()
+        with patch('segments.lane_count', return_value=32):
+            self.assertTrue(self.run_transfer(workers=8))
+        self.assertEqual(len(self.requests), 8)
+        self.assertEqual(sum(b-a+1 for a,b in self.requests),len(self.data)-paused)
+        self.assertEqual(self.target.read_bytes(), self.data)
+
+    def test_fine_queue_resume_does_not_redownload_checked_bytes(self):
+        with patch('segments.lane_count', return_value=32):
+            with self.assertRaises(QuarkError):
+                self.run_transfer(pause=True,workers=4)
+            paused = self.progress[-1]
+            self.cancel.clear()
+            self.requests.clear()
+            self.assertTrue(self.run_transfer(workers=2))
+        self.assertEqual(sum(b-a+1 for a,b in self.requests),len(self.data)-paused)
+        self.assertEqual(self.target.read_bytes(), self.data)
+
+    def test_no_meter_drop_after_ten_minutes_at_constant_throughput(self):
+        meter = Meter(0,0)
+        for t in range(1, 901):
+            self.assertIn('实时 500.0 KB/s', meter.read(t*500*1024, 1024**3, t))
 
     def test_real_worker_threads_and_exact_bytes(self):
         self.assertTrue(self.run_transfer())

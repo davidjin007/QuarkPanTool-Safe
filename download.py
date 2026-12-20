@@ -155,6 +155,8 @@ async def stream_file(client, value, target, headers, expected, checksum, report
 
 
 class DownloadMixin:
+    activity = None
+
     def network(self, **options):
         if self.bridge is not None:
             from chrome_link import ChromeTransport
@@ -227,7 +229,8 @@ class DownloadMixin:
             checksum = None
         from segments import ranges
         if await asyncio.to_thread(ranges, info['download_url'], self.headers, target, row['fid'], int(size),
-                                   checksum, self.workers, self.proxy, report, cancelled, self.mode, self.bridge):
+                                   checksum, self.workers, self.proxy, report, cancelled, self.mode,
+                                   self.bridge, self.activity):
             return
         self.mode('单连接', download_url(info['download_url']).host)
         report(0, int(size))

@@ -113,6 +113,15 @@ class DesktopTests(unittest.TestCase):
         finally:
             app.busy = False
 
+    def test_thread_count_updates_keep_average_speed_history(self):
+        app = self.app
+        self.root.after_cancel(app.poll_id)
+        app.events.put(('progress', (1, 'demo', 1024, 4096)))
+        app.events.put(('activity', ('2/4 线程', 'dl.quark.cn')))
+        app.poll()
+        self.assertIn('2/4 线程', app.node['text'])
+        self.assertEqual(app.meter.base, 1024)
+
     def test_declined_share_never_submitted(self):
         self.app.client = AsyncMock()
         with patch('desktop.messagebox.askyesno', return_value=False):
