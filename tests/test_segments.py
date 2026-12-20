@@ -148,9 +148,26 @@ class Ranges(unittest.TestCase):
 
     def test_checksum_failure(self):
         self.md5 = '0'*32
-        with self.assertRaises(QuarkError):
+        with self.assertRaisesRegex(QuarkError, 'MD5'):
             self.run_transfer()
         self.assertFalse(self.target.exists())
+        self.assertFalse(list(self.target.parent.glob('*.json')))
+
+    def test_disk_damage_retains_good_ranges_for_retry(self):
+        import segments
+        original = segments.transfer
+        def damage(*args, **kwargs):
+            result = original(*args, **kwargs)
+            with next(self.target.parent.glob('*.part')).open('r+b') as f:
+                f.write(b'bad')
+            return result
+        with patch('segments.transfer', side_effect=damage), self.assertRaisesRegex(QuarkError, '本地分段'):
+            self.run_transfer()
+        self.assertFalse(self.target.exists())
+        self.requests.clear()
+        self.assertTrue(self.run_transfer())
+        self.assertEqual(self.requests, [(0, len(self.data)//8 - 1)])
+        self.assertEqual(self.target.read_bytes(), self.data)
 
     def test_meter_ignores_resumed_bytes_and_stall(self):
         meter = Meter(1000000,0)

@@ -21,7 +21,7 @@ INK, MUTED, TEAL, LINE, WHITE = '#142d38', '#506574', '#006d68', '#d7e0e5', '#ff
 PANEL, LIGHT, ERROR = '#f4f8fa', '#e2f5f1', '#a6261e'
 FONT = 'Microsoft YaHei UI'
 ROOT = [('0', '我的网盘')]
-TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 7'
+TITLE = 'QuarkPanTool   ·   夸克网盘下载器   ·   Beta 8'
 
 
 def size_text(size):
@@ -389,7 +389,9 @@ class App:
                     self.status('已暂停。保持原保存位置，再点「下载所选」可续传。')
                     self.stats.configure(text='已暂停   ·   不支持分段的文件将重新下载')
                     continue
-                self.stats.configure(text='传输未完成')
+                verifying = self.node['text'].startswith(('正在校验', '复核本地分段'))
+                self.node.configure(text='已停止' if verifying else self.node_hint)
+                self.stats.configure(text='校验未通过' if verifying else '传输未完成')
                 self.progress['value'] = 0
                 self.status(result, True)
                 if not self.cancelled.is_set():
@@ -520,10 +522,38 @@ class App:
         self.root.destroy()
 
 
+def configure_runtime(internal, program_files):
+    driver = internal / 'playwright/driver'
+    node = driver / 'node.exe'
+    if (driver/'use-system-node').is_file():
+        if not program_files:
+            raise QuarkError('无法定位系统 Node.js，请使用完整版。')
+        node = program_files / 'nodejs/node.exe'
+        if not node.is_file():
+            raise QuarkError('轻量版需要 Program Files 下的 Node.js。请改用自带 Node.js 的完整版。')
+    elif not node.is_file():
+        raise QuarkError('安装包缺少 Node.js，请重新解压。')
+    # Process-local only. Never search the working directory or PATH for a driver.
+    os.environ['PLAYWRIGHT_NODEJS_PATH'] = str(node)
+    os.environ.pop('NODE_OPTIONS', None)
+    os.environ.pop('NODE_PATH', None)
+
+
 def main():
     if os.name == 'nt':
         ctypes.windll.user32.SetProcessDPIAware()
     root = tk.Tk()
+    if getattr(sys, 'frozen', False):
+        folder = ctypes.create_unicode_buffer(260)
+        result = ctypes.windll.shell32.SHGetFolderPathW(None, 0x26, None, 0, folder)
+        try:
+            configure_runtime(Path(sys._MEIPASS), Path(folder.value) if result == 0 and folder.value else None)
+        except QuarkError as exc:
+            root.withdraw()
+            if sys.argv[1:] != ['--check']:
+                messagebox.showerror('启动失败', str(exc), parent=root)
+            root.destroy()
+            sys.exit(1)
     if sys.argv[1:] == ['--check']:
         root.withdraw()
         try:

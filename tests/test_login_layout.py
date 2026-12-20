@@ -8,6 +8,19 @@ from quark_login import QuarkError, QuarkLogin
 
 
 class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
+    def test_packaged_startup_reports_missing_runtime_before_opening_login(self):
+        import os
+        import sys
+        import tempfile
+        import desktop
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, '_MEIPASS', tmp, create=True), patch.object(sys, 'argv', ['app','--check']), \
+                patch.dict(os.environ, PLAYWRIGHT_NODEJS_PATH='untrusted.exe'), \
+                patch('desktop.check_network', new_callable=AsyncMock):
+            with self.assertRaises(SystemExit) as ex:
+                desktop.main()
+            self.assertNotEqual(ex.exception.code, 0)
+
     async def test_packaging_check_rejects_clipped_sms_panel_and_does_not_send(self):
         from desktop import check_phone_panel
         from playwright.async_api import async_playwright

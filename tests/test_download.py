@@ -117,6 +117,39 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
             await self.fetch(lambda req: httpx.Response(200, content=b'123'), '0'*32)
         self.assertEqual(list(self.root.iterdir()), [])
 
+    async def test_conflicting_md5_stops_before_file_request(self):
+        calls = []
+        entry = dict(row('a','a.bin'), md5='202cb962ac59075b964b07152d234b70')
+        def handler(req):
+            calls.append(req.method)
+            if req.method == 'POST':
+                return success([dict(entry, md5='a'*32, download_url=URL)])
+            return httpx.Response(200, content=b'123')
+        with self.mock_client(handler), self.assertRaisesRegex(QuarkError, 'MD5'):
+            await self.manager.download_items([entry], self.root, lambda *_: None)
+        self.assertEqual(calls, ['POST'])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    async def test_invalid_listing_digest_cannot_hide_valid_download_digest(self):
+        entry = dict(row('a','a.bin'), md5='invalid')
+        def handler(req):
+            if req.method == 'POST':
+                return success([dict(entry, md5='202cb962ac59075b964b07152d234b70', download_url=URL)])
+            return httpx.Response(200, content=b'bad')
+        with self.mock_client(handler), self.assertRaisesRegex(QuarkError, 'MD5'):
+            await self.manager.download_items([entry], self.root, lambda *_: None)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    async def test_same_digest_different_case_is_accepted(self):
+        entry = dict(row('a','a.bin'), md5='202CB962AC59075B964B07152D234B70')
+        def handler(req):
+            if req.method == 'POST':
+                return success([dict(entry, md5=entry['md5'].lower(), download_url=URL)])
+            return httpx.Response(200, content=b'123')
+        with self.mock_client(handler):
+            await self.manager.download_items([entry], self.root, lambda *_: None)
+        self.assertEqual((self.root/'a.bin').read_bytes(),b'123')
+
     async def test_cancel_after_write(self):
         stop = []
         with self.assertRaises(QuarkError):

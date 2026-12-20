@@ -143,8 +143,10 @@ async def stream_file(client, value, target, headers, expected, checksum, report
                             digest.update(chunk)
                         report(written, expected)
                 check_cancel(cancelled)
-                if written != expected or (digest and digest.hexdigest() != checksum.lower()):
-                    raise QuarkError('文件不完整或校验不一致，请重试。')
+                if written != expected:
+                    raise QuarkError('文件长度不符，未保存。请刷新后重试。')
+                if digest and digest.hexdigest() != checksum.lower():
+                    raise QuarkError('下载内容的 MD5 与网盘记录不一致，未保存。请刷新核对文件。')
                 mark_internet(temp)
                 publish(temp, target)
                 return
@@ -224,9 +226,12 @@ class DownloadMixin:
         size = row.get('size', info.get('size'))
         if not str(size).isdecimal() or int(size) != int(info.get('size', size)):
             raise QuarkError('文件大小缺失或有变化，请先刷新。')
-        checksum = row.get('md5') or info.get('md5')
-        if not re.fullmatch('[a-fA-F0-9]{32}', str(checksum)):
-            checksum = None
+        # Keep the original spelling for compatibility with existing checkpoint keys.
+        checksums = [value for value in (row.get('md5'), info.get('md5'))
+                     if isinstance(value, str) and re.fullmatch('[a-fA-F0-9]{32}', value)]
+        if len({value.lower() for value in checksums}) > 1:
+            raise QuarkError('文件列表和下载接口的 MD5 不一致，尚未下载。请刷新文件列表。')
+        checksum = checksums[0] if checksums else None
         from segments import ranges
         if await asyncio.to_thread(ranges, info['download_url'], self.headers, target, row['fid'], int(size),
                                    checksum, self.workers, self.proxy, report, cancelled, self.mode,

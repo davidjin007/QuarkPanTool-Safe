@@ -122,6 +122,18 @@ class DesktopTests(unittest.TestCase):
         self.assertIn('2/4 线程', app.node['text'])
         self.assertEqual(app.meter.base, 1024)
 
+    def test_failed_verification_does_not_leave_verifying_label(self):
+        app = self.app
+        self.root.after_cancel(app.poll_id)
+        app.events.put(('progress', (1, 'demo', 4096, 4096)))
+        app.events.put(('mode', ('正在校验', 'dl.quark.cn')))
+        app.events.put(('error', '本地 MD5 与网盘记录不一致。'))
+        app.poll()
+        self.assertNotIn('正在校验', app.node['text'])
+        self.assertNotIn('登录前', app.node['text'])
+        self.assertIn('校验未通过', app.stats['text'])
+        self.assertIn('MD5', app.notice['text'])
+
     def test_declined_share_never_submitted(self):
         self.app.client = AsyncMock()
         with patch('desktop.messagebox.askyesno', return_value=False):

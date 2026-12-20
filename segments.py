@@ -114,9 +114,11 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
                 if path.is_symlink() or (path.exists() and
                         (not path.is_file() or path.stat().st_nlink != 1)):
                     raise QuarkError('续传文件路径异常，请换用空目录。')
-            transfer(client, url, headers, part, state, size, etag, workers,
-                     report, cancelled, mode, host, lanes, activity)
+            received = transfer(client, url, headers, part, state, size, etag, workers,
+                                report, cancelled, mode, host, lanes, activity)
             check_cancel(cancelled)
+            if part.stat().st_size != size:
+                raise QuarkError('文件长度异常，未发布文件。')
             if checksum:
                 mode('正在校验', host)
                 digest = hashlib.md5(usedforsecurity=False)
@@ -125,10 +127,24 @@ def ranges(url, headers, target, fid, size, checksum, workers, proxy, report, ca
                         check_cancel(cancelled)
                         digest.update(data)
                 if digest.hexdigest() != checksum.lower():
+                    # Only pay for a second disk pass on failure. The checkpoint contains
+                    # the hashes of bytes received, so a changed lane can be fetched alone.
+                    mode('复核本地分段', host)
+                    with part.open('rb') as f:
+                        for length, expected in received:
+                            local = hashlib.sha256()
+                            while length:
+                                check_cancel(cancelled)
+                                data = f.read(min(length, 1024 * 1024))
+                                if not data:
+                                    break
+                                local.update(data)
+                                length -= len(data)
+                            if length or local.digest() != expected:
+                                raise QuarkError('本地分段与接收数据不符。保留断点，重试时仅补下异常分段。')
                     state.unlink(missing_ok=True)
-                    raise QuarkError('校验失败，未发布文件。下次将从头下载。')
-            if part.stat().st_size != size:
-                raise QuarkError('文件长度异常，未发布文件。')
+                    raise QuarkError('本地分段复核一致，但完整文件 MD5 与网盘记录不符。'
+                                     '已保留 .part，未生成最终文件。请刷新核对，重试将从头下载。')
             check_cancel(cancelled)
             mark_internet(part)
             publish(part, target)
@@ -230,3 +246,4 @@ def transfer(client, url, headers, part, state, size, etag, workers,
                 failed.set()
     finally:
         checkpoint()
+    return [(n, h.digest()) for n, h in zip(offsets, hashes)]

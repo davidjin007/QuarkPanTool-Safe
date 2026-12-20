@@ -28,7 +28,18 @@ def include_notices(bundle, lock='windows.lock'):
         shutil.copyfile(ROOT / name, bundle / name)
 
 
-def build(version, chrome=False):
+def make_lite(bundle, destination):
+    driver = Path('_internal/playwright/driver')
+    excluded = {driver: {'node.exe'}, driver/'package': {'types'}, driver/'package/lib': {'vite'}}
+
+    def skip(folder, names):
+        return excluded.get(Path(folder).relative_to(bundle), set())
+
+    shutil.copytree(bundle, destination, ignore=skip)
+    (destination/driver/'use-system-node').touch(exist_ok=False)
+
+
+def build(version, chrome=False, with_lite=False):
     if platform.system() != 'Windows' or platform.machine() != 'AMD64':
         raise SystemExit('Use Windows x64')
     if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[a-z0-9.]+)?', version):
@@ -36,7 +47,14 @@ def build(version, chrome=False):
     output = DIST / version
     archive = DIST / f'{APP}-{version}-windows-x64.zip'
     checksum = archive.with_suffix('.zip.sha256')
-    if any(path.exists() for path in (output, archive, checksum)):
+    paths = [output, archive, checksum]
+    if with_lite:
+        if chrome:
+            raise SystemExit('Lite requires the Playwright build')
+        lite = DIST / (version + '-lite')
+        lite_zip = DIST / f'{APP}-{version}-windows-x64-lite.zip'
+        paths.extend([lite, lite_zip, lite_zip.with_suffix('.zip.sha256')])
+    if any(path.exists() for path in paths):
         raise SystemExit('Version already built. Choose a new version or move the previous local build.')
     if chrome:
         from chrome_link import ORIGIN, host_config, frame
@@ -73,7 +91,17 @@ def build(version, chrome=False):
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         if result.stdout != frame({'op':'ready'}) or result.stderr:
             raise RuntimeError('Native messaging startup failed')
-    with ZipFile(archive, 'x', ZIP_DEFLATED) as z:
+    write_zip(output, archive)
+    if with_lite:
+        make_lite(bundle, lite/APP)
+        subprocess.run([str(lite/APP/(APP+'.exe')), '--check'], cwd=lite, timeout=120, check=True)
+        write_zip(lite, lite_zip)
+
+
+def write_zip(output, archive):
+    bundle = output / APP
+    checksum = archive.with_suffix('.zip.sha256')
+    with ZipFile(archive, 'x', ZIP_DEFLATED, compresslevel=9) as z:
         for file in sorted(bundle.rglob('*')):
             if file.is_file():
                 z.write(file, file.relative_to(output))
@@ -84,4 +112,4 @@ def build(version, chrome=False):
 
 
 if __name__ == '__main__':
-    build(sys.argv[1], chrome='--chrome' in sys.argv[2:])
+    build(sys.argv[1], chrome='--chrome' in sys.argv[2:], with_lite='--with-lite' in sys.argv[2:])
